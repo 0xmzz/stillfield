@@ -1,0 +1,187 @@
+"""Build the portable, offline Stillfield Direct Quest APK.
+
+The public source builds Campfire without optional film assets. Set JAVA_HOME,
+ANDROID_SDK_ROOT (or ANDROID_HOME), and ANDROID_NDK_HOME. The conventional
+debug keystore is read from the user's .android directory. This script never
+creates a key, contacts a service, or reads files outside this project and the
+configured toolchain locations.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+SDK_ASSET = HERE / "sdk"
+OPENXR_AAR = SDK_ASSET / "openxr.aar"
+OPENXR_SHA256 = "9a731db8a21bfc5c4be47c8862a508a2e4db3d7167062dc65683cedf7563f0cd"
+MODULES = (
+    "reset-journal", "live-breath-world", "breath-input", "breath-rounds",
+    "breath-phases", "live-breath", "breath-check",
+    "breath-check-session", "live-check",
+)
+
+
+def fail(message: str) -> None:
+    raise RuntimeError(message)
+
+
+def required_directory(label: str, value: str | None, fallback: Path | None = None) -> Path:
+    path = Path(value) if value else fallback
+    if path is None or not path.is_dir():
+        fail(f"{label} was not found at {path if path else 'not set'}. Set its environment variable.")
+    return path
+
+
+def required_file(label: str, path: Path) -> Path:
+    if not path.is_file():
+        fail(f"{label} was not found at {path}. Install the required tool or set its environment variable.")
+    return path
+
+
+def tools() -> tuple[Path, Path, Path, Path, Path]:
+    java_home = required_directory("JAVA_HOME", os.environ.get("JAVA_HOME"))
+    sdk_root = required_directory(
+        "ANDROID_SDK_ROOT or ANDROID_HOME",
+        os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME"),
+    )
+    build_tools = required_directory(
+        "Android build-tools", os.environ.get("ANDROID_BUILD_TOOLS"),
+        sdk_root / "build-tools" / "34.0.0",
+    )
+    android_jar = required_file("Android platform android-34",
+                                sdk_root / "platforms" / "android-34" / "android.jar")
+    ndk = required_directory("ANDROID_NDK_HOME", os.environ.get("ANDROID_NDK_HOME"),
+                             sdk_root / "ndk" / "27.2.12479018")
+    cxx = required_file(
+        "Android NDK clang++",
+        ndk / "toolchains" / "llvm" / "prebuilt" / "windows-x86_64" / "bin" / "clang++.exe",
+    )
+    for label, path in (
+        ("javac", java_home / "bin" / "javac.exe"),
+        ("d8", build_tools / "d8.bat"),
+        ("aapt2", build_tools / "aapt2.exe"),
+        ("zipalign", build_tools / "zipalign.exe"),
+        ("apksigner", build_tools / "apksigner.bat"),
+    ):
+        required_file(label, path)
+    return java_home, sdk_root, build_tools, android_jar, cxx
+
+
+def run(*items: Path | str, cwd: Path = HERE) -> None:
+    subprocess.run([str(x) for x in items], check=True, cwd=cwd)
+
+
+def page() -> bytes:
+    scripts = [(ROOT / "public" / (name + ".js")).read_text(encoding="utf-8") for name in MODULES]
+    scripts.extend((HERE / name).read_text(encoding="utf-8")
+                   for name in ("waves.js", "pulse.js", "pace.js", "corrections.js",
+                                "reports.js", "fire.js", "engine.js"))
+    if any("</script" in source.lower() for source in scripts):
+        fail("A bundled script contains a closing script tag.")
+    html = (
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" "
+        "content=\"width=device-width\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+        "script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; "
+        "form-action 'none'\"><body style=\"margin:0;background:#061322\">"
+        "<script>window.onerror=function(m,f,n){Direct.status('error',"
+        "'Audio engine error at line '+n);};</script>"
+        + "".join("<script>\n" + source + "\n</script>" for source in scripts)
+        + "</body>"
+    )
+    return html.encode("utf-8")
+
+
+def build() -> None:
+    if not OPENXR_AAR.is_file():
+        fail(f"Bundled OpenXR AAR is missing at {OPENXR_AAR}.")
+    if hashlib.sha256(OPENXR_AAR.read_bytes()).hexdigest() != OPENXR_SHA256:
+        fail("The bundled OpenXR AAR checksum differs from the reviewed dependency.")
+    java_home, sdk_root, build_tools, android_jar, cxx = tools()
+    keystore = Path(os.environ.get("ANDROID_KEYSTORE",
+                                    Path.home() / ".android" / "debug.keystore"))
+    required_file("Android debug keystore", keystore)
+    required_file("Campfire lake backdrop", ROOT / "public/assets/nightfall-alps.png")
+
+    os.environ["JAVA_HOME"] = str(java_home)
+    os.environ["PATH"] = str(java_home / "bin") + os.pathsep + os.environ.get("PATH", "")
+    with tempfile.TemporaryDirectory(prefix="stillfield-direct-", dir=HERE) as name:
+        tmp = Path(name)
+        classes, dex, assets = tmp / "classes", tmp / "dex", tmp / "assets"
+        classes.mkdir(); dex.mkdir(); assets.mkdir()
+
+        # Extract only the reviewed headers and arm64 loader from the bundled AAR.
+        include = tmp / "include"; include.mkdir()
+        with zipfile.ZipFile(OPENXR_AAR) as archive:
+            for entry in archive.namelist():
+                if entry.startswith("prefab/modules/headers/include/") and not entry.endswith("/"):
+                    relative = Path(entry).relative_to("prefab/modules/headers/include")
+                    if relative.name:
+                        target = include / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(archive.read(entry))
+                elif entry == "jni/arm64-v8a/libopenxr_loader.so":
+                    (tmp / "libopenxr_loader.so").write_bytes(archive.read(entry))
+        loader = required_file("OpenXR arm64 loader", tmp / "libopenxr_loader.so")
+
+        (assets / "engine.html").write_bytes(page())
+        shutil.copyfile(ROOT / "public/assets/nightfall-alps.png", assets / "lake.png")
+        for name in ("fire1.pcm", "fire2.pcm", "fire-sources.txt"):
+            source = required_file(name, HERE / name)
+            if name.endswith(".pcm") and (source.stat().st_size % 4 or source.stat().st_size < 96000 * 8):
+                fail(f"Invalid campfire audio {source}.")
+            shutil.copyfile(source, assets / name)
+        shutil.copyfile(SDK_ASSET / "LICENSE", assets / "OpenXR-LICENSE.txt")
+
+        sources = sorted(HERE.glob("*.java"))
+        run(java_home / "bin" / "javac.exe", "-encoding", "UTF-8", "-source", "8",
+            "-target", "8", "-classpath", android_jar, "-d", classes, *sources)
+        run(build_tools / "d8.bat", "--min-api", "29", "--lib", android_jar,
+            "--output", dex, *classes.rglob("*.class"))
+        for name, size in (("fire-tiles.bin", 512 * 512 * 4 * 3),
+                           ("hearth.bin", 1024 * 1024 * 4 * 3)):
+            if (HERE / name).stat().st_size != size:
+                fail(f"Invalid {name}. Regenerate it with the documented tool.")
+
+        run(cxx, "--target=aarch64-linux-android29", "-std=c++17", "-static-libstdc++",
+            "-fPIC", "-shared", "-O3", "-Wall", "-Wextra",
+            "-Wno-missing-field-initializers", "-fvisibility=hidden", "-Wl,-z,defs",
+            "-Wl,-z,max-page-size=16384", "-Wl,-soname,libstillfield.so",
+            "-Wl,--build-id=sha1", "-Wl,--strip-all", "-DSTILLFIELD_FILMS=0",
+            "-I", include, "bridge.cpp", "xr.cpp", "scene.cpp", "fire_tiles.S",
+            "film.cpp", "-L", tmp, "-lopenxr_loader", "-landroid", "-llog",
+            "-lEGL", "-lGLESv3", "-ljnigraphics", "-lmediandk",
+            "-o", tmp / "libstillfield.so")
+        run(build_tools / "aapt2.exe", "compile", "--dir", ROOT / "android/res",
+            "-o", tmp / "res.zip")
+        unsigned = tmp / "unsigned.apk"
+        run(build_tools / "aapt2.exe", "link", "--auto-add-overlay", "--manifest",
+            HERE / "AndroidManifest.xml", "--min-sdk-version", "29",
+            "--target-sdk-version", "34", "-I", android_jar, "-R", tmp / "res.zip",
+            "-A", assets, "-o", unsigned)
+        with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+            for dex_file in dex.glob("*.dex"):
+                archive.write(dex_file, dex_file.name)
+            archive.write(tmp / "libstillfield.so", "lib/arm64-v8a/libstillfield.so")
+            archive.write(loader, "lib/arm64-v8a/libopenxr_loader.so")
+        aligned, signed = tmp / "aligned.apk", tmp / "app.apk"
+        run(build_tools / "zipalign.exe", "-f", "4", unsigned, aligned)
+        run(build_tools / "apksigner.bat", "sign", "--ks", keystore,
+            "--ks-pass", "pass:android", "--key-pass", "pass:android",
+            "--ks-key-alias", "androiddebugkey", "--out", signed, aligned)
+        run(build_tools / "apksigner.bat", "verify", "--verbose", signed)
+        output = ROOT / "dist/Stillfield-Direct.apk"
+        output.parent.mkdir(exist_ok=True)
+        shutil.copyfile(signed, output)
+        print(f"{output} {hashlib.sha256(output.read_bytes()).hexdigest()}")
+
+
+if __name__ == "__main__":
+    build()

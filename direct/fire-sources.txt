@@ -1,0 +1,12 @@
+Campfire recordings for Stillfield Direct
+
+TimBahrij, wood fire 1
+https://freesound.org/people/TimBahrij/sounds/191579/
+https://cdn.freesound.org/previews/191/191579_3463736-hq.mp3
+
+Sauron974, Crackling Fire
+https://freesound.org/people/Sauron974/sounds/204348/
+https://cdn.freesound.org/previews/204/204348_152878-hq.mp3
+
+Both released under CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Trimmed, filtered and levelled locally. Stereo PCM at 24 kHz, 16-bit little-endian.

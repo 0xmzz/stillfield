@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.bin binary
+*.aar binary
+*.mp4 binary
+*.png binary
+*.pcm binary
+*.S text eol=lf

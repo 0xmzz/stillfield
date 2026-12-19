@@ -1,0 +1,43 @@
+# OS, editor and generated output
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.class
+*.apk
+*.idsig
+*.exe
+*.log
+dist/
+build/
+direct/direct-*/
+direct/stillfield-direct-*/
+direct/sdk/openxr/
+direct/sdk/libopenxr_loader.so
+
+# Local credentials and data
+.env*
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.der
+local.properties
+reports/
+output/
+sessions/
+*.sqlite*
+*.csv
+*.wav
+*.webm
+
+# Studio content is excluded from the standalone edition
+cinema/
+direct/films/
+direct/flow/
+direct/serene.pcm
+direct/return.pcm
