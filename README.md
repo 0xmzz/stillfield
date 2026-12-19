@@ -2,6 +2,8 @@
 
 A seated campfire for Meta Quest. A quiet puff bends the flame. Steadier airflow uncovers the glowing coals. When the air settles, the fire catches again. The headset plays the crackle of real wood and steers the gust with your head.
 
+Stillfield's original source code is available under the [MIT License](LICENSE). Third-party code and assets keep their own terms, listed in [Asset credits](ASSETS.md).
+
 **[Download the Quest app](https://github.com/0xmzz/stillfield/releases/download/v1.39.1/Stillfield-Direct.apk)** · [Installation](#install-on-quest) · [Watch 6 seconds of Campfire](https://github.com/0xmzz/stillfield/releases/download/v1.39.1/Campfire.mp4)
 
 <p align="center"><img width="520" src="docs/campfire.png" alt="Glowing logs and a fire ring on a mountain lake at dusk"></p>
@@ -35,12 +37,14 @@ On macOS or Linux use
 
 The device should say `device` before installation. If it says `unauthorized`, put the headset on and check for the USB debugging prompt. [Meta’s ADB guide](https://developers.meta.com/vr/documentation/native/android/ts-adb/) covers connection issues.
 
-## First minute by the fire
+## Your first Campfire session
 
-- Sit in a comfortable, clear space. Choose **Campfire** if prompted and allow microphone access. Try a gentle puff, turn your head a little to the side and let your breathing settle. The logs keep glowing during a pause.
+- Sit comfortably in a clear, stationary space. Open Campfire and allow microphone access. Begin with ordinary, unforced breaths.
+- A gentle exhale bends the flame and exposes warmer coals. Stronger airflow can reduce the visible flame while keeping the coals bright. When the room becomes quiet, the flame catches and then slowly settles toward embers.
+- Use a quiet pause only when it feels natural. Resume with a comfortable recovery inhale whenever you want. The app estimates sound and pauses. It does not measure lung volume or prescribe a pace.
 - Point a hand or controller to the right of the fire. Hold the pinch or trigger over **Tools** for about a second. You can toggle sound and the tracker, recenter the scene, switch worlds or open your session chart.
 - A heart-rate strap is optional. For WHOOP, enable **HR Broadcast** in the WHOOP app, choose **Connect WHOOP** and allow nearby devices if prompted.
-- The microphone estimates breathing from sound. A quiet breath can look like a pause. The app cannot measure lung volume or tell you when it is safe to hold your breath. Breathe comfortably. Stop and take off the headset if you feel unwell.
+- A quiet breath can look like a pause. Stop and take off the headset if you feel unwell.
 
 ## What’s in this edition
 
