@@ -77,7 +77,9 @@
         status: result.status || 'stopped', stage: result.stage || 'breathe',
         elapsed: Math.round(finite(result.elapsed, 0) * 10) / 10,
         timing: { breath: run.breath?.summary ? run.breath.summary() : null,
-          music:{...run.playback,score:'waves'}, ...(run.pulse ? {heart:run.pulse.summary()} : {}) }
+          music:{...run.playback,score:'waves'}, ...(run.pulse ? {heart:run.pulse.summary()} : {}),
+          ...(run.campStats?.size ? {camp:Array.from(run.campStats.values(),s=>Object.fromEntries(
+            Object.entries(s).map(([k,v])=>[k,Math.round(v*100)/100])))} : {}) }
       });
       run.unsaved = saved === false || run.journal.storageAvailable?.()===false;
       if(!run.unsaved&&run.pulse?.trace)root.StillfieldReports?.save(run.recordId,run.pulse.trace());
@@ -330,6 +332,22 @@
       campfireFrame.campSeconds=afterReturn||b.serene?finite(b.quietSeconds):
         b.returning ? Math.max(0,elapsed-run.returnStart) : finite(elapsed);
     }
+    // Keep only per-set aggregates for later review. Never persist raw audio.
+    if(campfireFrame && b.ever && Number.isInteger(b.round) && b.round>0 && b.round<=100){
+      const dt=Math.max(0,Math.min(.25,elapsed-(run.campAt??elapsed)));
+      run.campAt=elapsed;
+      const stats=run.campStats??=new Map();
+      if(!stats.has(b.round))stats.set(b.round,{round:b.round,outSeconds:0,hotSeconds:0,
+        uncertainSeconds:0,peakWind:0,peakFade:0,returns:0});
+      const s=stats.get(b.round), f=campfireFrame;
+      if(f.fireWind>.27)s.outSeconds+=dt;
+      if(f.fireWind>.60)s.hotSeconds+=dt;
+      if(b.active && root.StillfieldFire.directionFor(b,display)==='unknown')s.uncertainSeconds+=dt;
+      s.peakWind=Math.max(s.peakWind,f.fireWind);
+      s.peakFade=Math.max(s.peakFade,f.fireFade||0);
+      if(b.returning&&!run.campReturned)s.returns++;
+      run.campReturned=!!b.returning;
+    }else run.campAt=null;
     if(campfireFrame && run.watch){
       // Only calibrated scalar levels, state and effect targets. No spectrum,
       // voice samples, session identifiers, pulse or user-entered text.

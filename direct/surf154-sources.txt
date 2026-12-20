@@ -1,0 +1,17 @@
+Stillfield Direct • Campfire field recordings
+
+Calm ocean waves, SamsterBirdies, Whidbey Island, Washington
+https://freesound.org/people/SamsterBirdies/sounds/578524/
+https://cdn.freesound.org/previews/578/578524_5487341-hq.mp3
+
+Waves on a beach with large pebbles, trpete, South Wales
+https://freesound.org/people/trpete/sounds/712274/
+https://cdn.freesound.org/previews/712/712274_8202516-hq.mp3
+
+Both recordings are CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+The 64-second loop uses the stereo shore recording as its main source.
+Short excerpts from the pebble beach accompany the breaking crests.
+The two sources were aligned, filtered, levelled and crossfaded locally.
+Format is 24 kHz stereo signed 16-bit little-endian PCM. No network use at playback.
+Run python -B direct/make_surf154.py PATH with the MP3s named 578524.mp3
+and 712274.mp3 in PATH. Recheck the crests with direct/checks/test_surf154.py.

@@ -8,6 +8,11 @@ public final class SessionInputCheck {
         expect(!SessionInput.opening(false,5));
         expect(!SessionInput.opening(false,400));
         for(String event:new String[]{"tap","pinch","hold"}){
+            expect(SessionInput.campTools(event,1.77f,0));
+            expect(!SessionInput.campTools(event,0,0));
+            expect(!SessionInput.campTools(event,1.77f,-.69f));
+            expect(!SessionInput.campTools(event,Float.NaN,0));
+            expect(!SessionInput.campTools("down",1.77f,0));
             expect(!SessionInput.intentional(event,0,0));
             expect(!SessionInput.intentional(event,-1.77f,0));
             expect(!SessionInput.intentional(event,1.77f,.7f));

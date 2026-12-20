@@ -16,6 +16,28 @@ final class WaveMixer {
     private double responseTarget, responseLevel, responseRate, responseDepth, toneColor, responseBloomTarget, responseBloom;
     private double campTarget, campLevel, campWind, campHeat, campDusk, campPan;
     private double campCatchTarget, campCatch, campCatchInput, fireTick;
+    private double surfTarget, surfLevel, surfL, surfR;
+    // SongPlayer anchors the audio cursor to a predicted presentation time
+    // on the same monotonic clock as the native spark shader.
+    private double sparkClock;
+    private boolean anchored;
+    private static final double[] SPARK_TIMES={2.40,8.60,14.70,23.90,31.70,42.80,50.10,58.60};
+    private static final double[] SPARK_PANS={-.72,.38,-.16,.64,-.51,.18,.77,-.32};
+    void presentAt(long nanoTime,int queuedFrames){
+        double at=(nanoTime%64_000_000_000L)*1.e-9+Math.max(0,queuedFrames)/(double)RATE;
+        double delta=at-sparkClock;
+        delta-=Math.rint(delta/64.)*64.;
+        sparkClock+=(!anchored||Math.abs(delta)>.09)?delta:.08*delta;
+        sparkClock-=64.*Math.floor(sparkClock/64.);
+        surfClip.lock(sparkClock,anchored&&surfLevel>.0005);
+        anchored=true;
+    }
+    static double sparkPulseAt(double clock,double event){
+        double age=clock-event;
+        if(age<-.014||age>.195)return 0;
+        if(age<0)return Math.exp(340.*age);
+        return Math.exp(-37.*age)+.34*Math.exp(-Math.abs(age-.047)*117.);
+    }
     // Each recording has its own clock and wraps into itself over 1.25s.
     // The clips never hard-switch. The long burn and shorter bursts of
     // crackle drift relative to one another over successive sets.
@@ -41,6 +63,44 @@ final class WaveMixer {
         }
     }
 
+    /** Captured shore loop, sampled from the same 64-second clock as sparks. */
+    private static final class SurfLoop {
+        short[] data;
+        int frames;
+        double cursor,old,step=1;
+        int blend;
+        static final int CROSS=RATE/32;
+        void load(short[] pcm){
+            data=pcm!=null&&pcm.length==64*RATE*2?pcm:null;
+            frames=data==null?0:data.length/2;reset();
+        }
+        void reset(){cursor=old=0;step=1;blend=0;}
+        void lock(double time,boolean audible){
+            if(frames==0)return;
+            double target=time*RATE;
+            double error=target-cursor;
+            error-=Math.rint(error/frames)*frames;
+            // Glide through ordinary queue jitter rather than skipping PCM
+            // samples at buffer boundaries. Crossfade after a true stall.
+            if(!audible||Math.abs(error)>RATE*.042){
+                old=cursor;blend=audible?CROSS:0;cursor=target;step=1;
+            }else step=1+Math.max(-.004,Math.min(.004,error/(.30*RATE)));
+        }
+        double sample(double p,int channel){
+            int i=(int)p,j=i+1==frames?0:i+1;
+            double f=p-i;
+            return (data[2*i+channel]*(1-f)+data[2*j+channel]*f)/32768.;
+        }
+        double channel(int ch){
+            double x=sample(cursor,ch);
+            return blend>0?x+(sample(old,ch)-x)*ease((double)blend/CROSS):x;
+        }
+        void advance(){
+            cursor+=step;if(cursor>=frames)cursor-=frames;
+            if(blend>0){blend--;old+=1;if(old>=frames)old-=frames;}
+        }
+    }
+
     // Sixth-order Butterworth crossover on built-in speakers. Keep the
     // soft impact and treble crackle, recess the band used to verify breath.
     private static final class Section {
@@ -57,15 +117,15 @@ final class WaveMixer {
         void reset(){z1=z2=0;}
     }
     private static final class HearthChannel {
-        private final Section lo1=new Section(600,.51764,false),lo2=new Section(600,.70711,false),
-                lo3=new Section(600,1.93185,false),hi1=new Section(3880,.51764,true),
-                hi2=new Section(3880,.70711,true),hi3=new Section(3880,1.93185,true);
+        private final Section lo1=new Section(420,.51764,false),lo2=new Section(420,.70711,false),
+                lo3=new Section(420,1.93185,false),hi1=new Section(6900,.51764,true),
+                hi2=new Section(6900,.70711,true),hi3=new Section(6900,1.93185,true);
         double process(double x,boolean headphones){
             // No sharp transient can drive the PCM limiter at normal gain.
             double dry=x/Math.sqrt(1+24*x*x);
             if(headphones)return dry*.91;
             double bass=lo3.process(lo2.process(lo1.process(dry))),detail=hi3.process(hi2.process(hi1.process(dry)));
-            double wet=.94*bass+1.23*detail;
+            double wet=.94*bass+.79*detail;
             // Keep crest headroom on rare coincident snaps, before the
             // common output limiter. The detector gate sees the final mix.
             if(Math.abs(wet)<=.165)return wet;
@@ -75,7 +135,9 @@ final class WaveMixer {
         void reset(){lo1.reset();lo2.reset();lo3.reset();hi1.reset();hi2.reset();hi3.reset();}
     }
     private final FireLoop ashClip=new FireLoop(),logClip=new FireLoop();
+    private final SurfLoop surfClip=new SurfLoop();
     private final HearthChannel leftFire=new HearthChannel(),rightFire=new HearthChannel();
+    private final HearthChannel leftSurf=new HearthChannel(),rightSurf=new HearthChannel();
     private int woodSeed=0x70de341;
     private double fireL,fireR,campBalance,airSpeed,coalDark,woodHeat,crackle,grain,previous,snapPan;
     private final Band emberAir=new Band(),emberBody=new Band();
@@ -93,11 +155,22 @@ final class WaveMixer {
         double source=woodNoise();
         double puff=emberAir.process(source,.186,.035),rumble=emberBody.process(woodNoise(),.123,.023);
         double hot=woodHeat*(1-.65*coalDark);
+        double burst=0,burstPan=0;
+        for(int i=0;i<SPARK_TIMES.length;i++){
+            double d=sparkClock-SPARK_TIMES[i];
+            if(d<-.014||d>.195)continue;
+            burst=sparkPulseAt(sparkClock,SPARK_TIMES[i]);
+            burstPan=SPARK_PANS[i];
+            break;
+        }
         if(woodNoise()>1.-2*(1.9+3.1*hot+5.6*campCatch)/RATE){
             crackle=.052+.044*woodNoise()+.047*campCatch;snapPan=.49*woodNoise();
         }
         previous=grain;grain+=.66*(woodNoise()-grain);
         double tick=(grain-.55*previous)*(crackle+.015*fireTick);
+        // A short, zero-mean resin snap and a smaller follow-up splinter.
+        double pop=(grain-.86*previous+.28*puff)*burst*
+                   (.107+.062*hot+.083*airSpeed+.049*campCatch)*(1.-.78*coalDark);
         crackle*=.9938;
         double fireBody=(.12+.057*hot+.13*campCatch)*rumble;
         double rush=(.29*airSpeed+.13*campCatch+.105*fireTick)*puff;
@@ -106,11 +179,32 @@ final class WaveMixer {
         double burn=(.67+.12*hot+.17*campCatch)*night;
         double ash=.44+.10*coalDark+.10*campCatch;
         double left=logClip.l*burn+ashClip.l*ash+fireBody*night+
-                (rush+.22*ashClip.l*airSpeed)*(1-stereo)+tick*(1-snapPan);
+                (rush+.22*ashClip.l*airSpeed)*(1-stereo)+tick*(1-snapPan)+pop*(1-burstPan);
         double right=logClip.r*burn+ashClip.r*ash+fireBody*night+
-                (rush+.22*ashClip.r*airSpeed)*(1+stereo)+tick*(1+snapPan);
-        fireL=campLevel*leftFire.process(left,headphones);
-        fireR=campLevel*rightFire.process(right,headphones);
+                (rush+.22*ashClip.r*airSpeed)*(1+stereo)+tick*(1+snapPan)+pop*(1+burstPan);
+        // Leave space for the surf without increasing speaker spill into the mic.
+        double fireGain=campLevel*(headphones?1:.69);
+        fireL=fireGain*leftFire.process(left,headphones);
+        fireR=fireGain*rightFire.process(right,headphones);
+    }
+    private void surfFrame(){
+        surfLevel+=(surfTarget-surfLevel)*GLIDE;
+        if(surfClip.frames<2||surfLevel<.00001){surfL=surfR=0;return;}
+        double l=surfClip.channel(0),r=surfClip.channel(1);surfClip.advance();
+        // Keep the speaker route away from the breath-sensitive upper band.
+        // Quieter surf within the sheltered cove. Keep all recorded onsets.
+        double gain=headphones?.35:.38;
+        surfL=surfLevel*gain*(headphones?l:leftSurf.process(l,false));
+        surfR=surfLevel*gain*(headphones?r:rightSurf.process(r,false));
+        // A resin snap can coincide with a wave. Soften just those combined
+        // peaks before the final hard ceiling, preserving stereo direction.
+        double peak=Math.max(Math.abs(fireL+surfL),Math.abs(fireR+surfR));
+        if(peak>.19&&campLevel>0){
+            double excess=peak-.19;
+            double trim=(.19+.069*excess/(.069+excess))/peak;
+            surfL=(fireL+surfL)*trim-fireL;
+            surfR=(fireR+surfR)*trim-fireR;
+        }
     }
     private int voicing;
     private long bloomAge = -1;
@@ -129,9 +223,13 @@ final class WaveMixer {
     void setFireSamples(short[] first,short[] second){
         ashClip.load(first);logClip.load(second);
     }
+    /** Load the optional 64-second, 24 kHz stereo shore recording. */
+    void setSurfSamples(short[] pcm){ surfClip.load(pcm); }
+    /** Keep shore ambience audible through a temporary microphone gap. */
+    void surf(boolean enabled){ surfTarget=enabled?1:0; }
     boolean idle(){return requested==0 && level==0 && responseTarget<.0005 && responseLevel<.0005
         && responseBloomTarget<.0005 && responseBloom<.0005 && campTarget<.0005 && campLevel<.0005
-        && fireTick<.0005;}
+        && surfTarget<.0005 && surfLevel<.0005 && fireTick<.0005;}
 
     /** Set the quiet, microphone-driven layer. Values are relative estimates.
      *  They are intentionally kept separate from the Deep Waves passage gain. */
@@ -180,8 +278,10 @@ final class WaveMixer {
         reactiveOne=reactiveTwo=reactiveThree=reactivePulse=0;
         responseTarget=responseLevel=responseRate=responseDepth=toneColor=responseBloomTarget=responseBloom=0;
         campTarget=campLevel=campWind=campHeat=campDusk=campPan=campCatchTarget=campCatch=campCatchInput=fireTick=0;
+        surfTarget=surfLevel=surfL=surfR=0;
+        sparkClock=0;anchored=false;surfClip.reset();
         fireL=fireR=campBalance=airSpeed=coalDark=woodHeat=crackle=grain=previous=snapPan=0;
-        emberAir.reset();emberBody.reset();leftFire.reset();rightFire.reset();
+        emberAir.reset();emberBody.reset();leftFire.reset();rightFire.reset();leftSurf.reset();rightSurf.reset();
         bloomAge=-1;
         // Keep the voicing cursor across a stopped passage. A new set does
         // not begin with the same chord after SongPlayer resets its mixer.
@@ -243,6 +343,8 @@ final class WaveMixer {
             campCatch+=(campCatchTarget-campCatch)*GLIDE;
             fireTick*=1-1.0/(RATE*.20);
             fireFrame();
+            surfFrame();
+            sparkClock+=1.0/RATE;if(sparkClock>=64.)sparkClock-=64.;
             if(cue==2 && bloomAge>=0)bloomAge++;
             double t=sample++*STEP;
             double crest=.5+.32*Math.sin(.096*t)+.18*Math.sin(.057*t+1.7);
@@ -272,11 +374,11 @@ final class WaveMixer {
             double gain=level*swell*(headphones?.76:1);
             if(headphones){
                 double side=.14*air.process(noise(),.34,.10);
-                out[i]=pcm((centre+side+.022*Math.sin(leftPhase))*gain+reactive+fireL);
-                out[i+1]=pcm((centre-side+.022*Math.sin(rightPhase))*gain+reactive+fireR);
+                out[i]=pcm((centre+side+.022*Math.sin(leftPhase))*gain+reactive+fireL+surfL);
+                out[i+1]=pcm((centre-side+.022*Math.sin(rightPhase))*gain+reactive+fireR+surfR);
             }else{
                 double base=(centre+.016*Math.sin(leftPhase)*ripple)*gain+reactive;
-                out[i]=pcm(base+fireL);out[i+1]=pcm(base+fireR);
+                out[i]=pcm(base+fireL+surfL);out[i+1]=pcm(base+fireR+surfR);
             }
         }
     }

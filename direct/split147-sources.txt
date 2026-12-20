@@ -1,0 +1,29 @@
+Stillfield Direct 1.47 hero-log texture bank
+
+Primary scans (CC0)
+  Poly Haven Pine Bark, Dimitrios Savva
+  https://polyhaven.com/a/pine_bark
+  Local source files: .qa/hearth-src/pine_bark_diff_1k.jpg,
+  pine_bark_disp_1k.jpg, pine_bark_nor_gl_1k.jpg
+
+  Poly Haven Rough Wood, Rob Tuytel
+  https://polyhaven.com/a/rough_wood
+  Local source files: .qa/split147/rough_wood_diff_4k.jpg,
+  rough_wood_disp_4k.jpg. The diffuse and displacement are mixed into the
+  charred-bark bank to retain real weathered cavities at two scales.
+
+  Cut End of Log with Tree Rings Texture, Photos Public Domain
+  https://www.photos-public-domain.com/2011/02/05/cut-end-of-log-with-tree-rings-texture/
+  Original photograph released into the public domain. The full size download
+  is named cut.jpg in the local source folder. The right square crop supplies
+  diffuse colour, ring patterns and fissure depth at the ends of the logs.
+
+Char and ash are simulated using displacement and weathering of the scanned
+materials. The original clean and hot states share geometry and UVs.
+
+Binary layout
+  0..4,194,303       charred bark, RGBA8 (sRGB RGB, hot-fissure A)
+  4,194,304..        tangent detail, RGBA8 (normal XY, height B, ash A)
+  8,388,608..        end grain, RGBA8 (sRGB RGB, cavity A)
+  texture size       1024 x 1024, tileable UVs; bark orientation follows
+                     the source scan, with V along the log and U around it.

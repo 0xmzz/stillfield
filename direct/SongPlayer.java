@@ -20,6 +20,8 @@ final class SongPlayer implements Runnable {
     private volatile boolean campEnabled;
     private volatile float campWind,campHeat,campCatch,campDusk,campPan;
     private volatile long lastCamp;
+    private volatile boolean surfEnabled;
+    private volatile long lastSurf;
     private final Object wake=new Object();
 
     SongPlayer(Context context){
@@ -31,7 +33,8 @@ final class SongPlayer implements Runnable {
     void allow(boolean value){
         allowed=value;
         if(!value){wanted=0;advancing=0;responseEnergy=responseRate=responseDepth=responseBloom=0;lastResponse=0;
-            campEnabled=false;campWind=campHeat=campCatch=campDusk=campPan=0;lastCamp=0;}
+            campEnabled=false;campWind=campHeat=campCatch=campDusk=campPan=0;lastCamp=0;
+            surfEnabled=false;lastSurf=0;}
         synchronized(wake){wake.notifyAll();}
     }
     /** Update the live breath layer. The UI sends zeros when input is absent. */
@@ -57,6 +60,14 @@ final class SongPlayer implements Runnable {
         campDusk=bound(dusk);campPan=Math.max(-1,Math.min(1,Float.isFinite(pan)?pan:0));
         lastCamp=SystemClock.elapsedRealtime();
         if(rising)synchronized(wake){wake.notifyAll();}
+    }
+    /** Keep real shoreline ambience tied to the visible Campfire scene. */
+    void surf(boolean enabled){
+        if(closed||!allowed)return;
+        long stamp=SystemClock.elapsedRealtime();
+        boolean notify=enabled!=surfEnabled||(enabled&&stamp-lastSurf>=900);
+        surfEnabled=enabled;lastSurf=stamp;
+        if(notify)synchronized(wake){wake.notifyAll();}
     }
     /** Start or cancel the one-minute post-session integration score. */
     void reflection(boolean value){
@@ -97,10 +108,12 @@ final class SongPlayer implements Runnable {
             short[] chunk=new short[960]; // 20 ms, interleaved stereo
             WaveMixer mixer=new WaveMixer(headphones);
             loadFireBeds(mixer);
+            loadSurf(mixer);
             AfterglowScore afterglow=new AfterglowScore();
             boolean playing=false;
             boolean reflectionPlaying=false;
             int previous=-1,head=0;
+            long submittedFrames=0;
             long progress=0;
             Log.i(TAG,"Deep Waves ready at 24 kHz");
             while(!closed){
@@ -112,6 +125,8 @@ final class SongPlayer implements Runnable {
                 boolean campFresh=allowed && lastCamp!=0 && now-lastCamp<300;
                 mixer.camp(campFresh&&campEnabled,campFresh?campWind:0,campFresh?campHeat:0,campFresh?campCatch:0,
                         campFresh?campDusk:0,campFresh?campPan:0);
+                boolean surfFresh=allowed && surfEnabled && lastSurf!=0 && now-lastSurf<900;
+                mixer.surf(surfFresh);
                 if(reflectionWanted){
                     if(manager!=null && (manager.isStreamMute(AudioManager.STREAM_MUSIC) ||
                             manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0)){
@@ -169,7 +184,8 @@ final class SongPlayer implements Runnable {
                         long stamp=SystemClock.elapsedRealtime();
                         boolean freshTone=(responseEnergy>=.0005f||responseBloom>=.0005f)&&stamp-lastResponse<180;
                         boolean freshCamp=campEnabled&&stamp-lastCamp<300;
-                        if(!closed&&!reflectionWanted&&(!allowed||(!freshTone&&!freshCamp&&(wanted==0||stamp-lastRequest>=1100))))
+                        boolean freshSurf=surfEnabled&&stamp-lastSurf<900;
+                        if(!closed&&!reflectionWanted&&(!allowed||(!freshTone&&!freshCamp&&!freshSurf&&(wanted==0||stamp-lastRequest>=1100))))
                             wake.wait(500);
                     }
                     continue;
@@ -179,11 +195,13 @@ final class SongPlayer implements Runnable {
                     if(track.getState()!=AudioTrack.STATE_INITIALIZED)
                         throw new IllegalStateException("No media output");
                 }
-                if(!playing){track.play();playing=true;previous=-1;}
+                if(!playing){track.play();playing=true;previous=-1;submittedFrames=Integer.toUnsignedLong(track.getPlaybackHeadPosition());}
                 if(previous!=cue){
                     previous=cue;advancing=0;head=track.getPlaybackHeadPosition();progress=now;
                 }
                 mixer.setHeadphones(headphones);
+                long queued=(submittedFrames-Integer.toUnsignedLong(track.getPlaybackHeadPosition()))&0xffffffffL;
+                mixer.presentAt(System.nanoTime(),queued>WaveMixer.RATE?0:(int)queued);
                 mixer.render(cue,chunk);
                 int done=0;
                 while(done<chunk.length&&!closed&&allowed){
@@ -195,11 +213,12 @@ final class SongPlayer implements Runnable {
                     }
                     done+=wrote;
                 }
+                submittedFrames+=done/2;
                 int position=track.getPlaybackHeadPosition();
                 if(position!=head){
                     progress=SystemClock.elapsedRealtime();head=position;
                     if(cue==wanted&&cue!=0&&allowed){
-                        if(advancing!=cue)Log.i(TAG,"Wave playback moving · "+cue+(headphones?" · headphones":" · speakers"));
+                        if(advancing!=cue)Log.i(TAG,"Wave playback moving Â· "+cue+(headphones?" Â· headphones":" Â· speakers"));
                         lastProgress=progress;advancing=cue;
                     }
                 }else if(SystemClock.elapsedRealtime()-progress>800)throw new IllegalStateException("Playback stalled");
@@ -219,6 +238,14 @@ final class SongPlayer implements Runnable {
             Log.i(TAG,"Campfire recordings loaded");
         }catch(Exception e){
             Log.w(TAG,"Campfire recordings unavailable; using synthesized bed",e);
+        }
+    }
+    private void loadSurf(WaveMixer mixer){
+        try{
+            mixer.setSurfSamples(readFire("surf154.pcm"));
+            Log.i(TAG,"Real shore surf loaded");
+        }catch(Exception e){
+            Log.w(TAG,"Shore surf unavailable; using fire and synthesized ambience",e);
         }
     }
     private short[] readFire(String name)throws Exception{

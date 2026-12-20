@@ -17,7 +17,7 @@ const ready = (level, extra = {}) => ({status:'ready', level, on:.003, off:.0018
 
 test('campfire starts neutral and every output is bounded', () => {
   const fire = create();
-  assert.deepEqual(fire.update(0, {}, {}, ready(0)), {fireWind:0,fireHeat:0,fireCatch:0,fireGrowth:0,fireBed:0,fireQuiet:0,fireReturn:0,fireDraw:0,fireSoft:0,fireRustle:0});
+  assert.deepEqual(fire.update(0, {}, {}, ready(0)), {fireWind:0,fireHeat:0,fireCatch:0,fireGrowth:0,fireBed:0,fireQuiet:0,fireReturn:0,fireDraw:0,fireSoft:0,fireRustle:0,fireFade:0,fireBeat:0});
   fire.toggle(true);
   const out = fire.update(.1, {}, {}, ready(0));
   for (const value of Object.values(out)) assert(value >= 0 && value <= 1);

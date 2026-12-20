@@ -30,7 +30,7 @@ public final class LakeActivity extends Activity {
     private final FireTrace fireTrace=new FireTrace();
     private boolean micLost;
     private int worldChoice;
-    // The public edition uses the procedural skies with their local score.
+    // The public build plays procedural skies, with no private film library.
     private static final boolean FILMS=false;
     private final Afterglow skies=new Afterglow(FILMS);
     private FilmPlayer film;
@@ -83,7 +83,7 @@ public final class LakeActivity extends Activity {
     private native void worldXR(int mode);
     private native float responseXR(float opening,float flow,float pulse,float energy,float rate,float depth,float bloom,
                                    float wind,float heat,float ignition,float growth,float bed,float dusk,float glow,
-                                   float drawIn,float soft,float rustle,long[] trace);
+                                   float drawIn,float soft,float rustle,float fade,float beat,long[] trace);
     private native void watchXR(boolean enabled);
     private native void paintXR(Bitmap image,boolean show,boolean pointer,int night,boolean gauge,boolean fireside,boolean campTracker);
     private native void animateXR(float fill,float level,float still,float back,float warm,float lift,float drop,float pan);
@@ -182,7 +182,9 @@ public final class LakeActivity extends Activity {
         }
         super.dump(prefix,fd,writer,args);
     }
+    private long openedAt;
     @Override public void onCreate(Bundle b){
+        openedAt=SystemClock.elapsedRealtime();
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().getDecorView().setSystemUiVisibility(5894);
@@ -566,7 +568,7 @@ public final class LakeActivity extends Activity {
                 float impactPan=responseXR((float)b.optDouble("worldOpen",.38),number(b,"worldFlow"),number(b,"worldPulse"),
                     energy,rate,depth,bloom,wind,heat,ignition,number(b,"fireGrowth"),
                     number(b,"fireBed"),number(b,"fireQuiet"),number(b,"fireReturn"),
-                    number(b,"fireDraw"),number(b,"fireSoft"),rustle,trace);
+                    number(b,"fireDraw"),number(b,"fireSoft"),rustle,number(b,"fireFade"),number(b,"fireBeat"),trace);
                 if(trace!=null&&campActive&&b.has("trace")){
                     JSONArray row=b.optJSONArray("trace");
                     if(row!=null && row.length()==20 && fireTrace.add(trace,b.optInt("round",1),row.toString())){
@@ -578,6 +580,9 @@ public final class LakeActivity extends Activity {
                 if(songs!=null){
                     songs.camp(campActive&&b.optBoolean("campfire")&&!lost,wind,heat,ignition,
                                number(b,"fireQuiet"),impactPan);
+                    // Shore ambience follows the visible Campfire world even
+                    // when the microphone phase is temporarily unavailable.
+                    songs.surf(campActive&&b.optBoolean("campfire"));
                     if(!campActive&&b.optBoolean("liveTone"))songs.response(energy,rate,depth,bloom);
                     else songs.response(0,0,0,0);
                 }
@@ -651,7 +656,7 @@ public final class LakeActivity extends Activity {
             WORLDS_LABEL[CAMP],"Recenter");
         else if(screen==TOOLS){
             if(active&&!calibration)changed=hud.choices("Session",campActive?
-                "Campfire   ·   Turn your head slightly to aim a puff":
+                "Aim a gentle puff   ·   Let the fire settle   ·   Breathe at your own pace":
                 "End session opens your chart","Continue","End session",
                 "Light · "+DISPLAYS[display],"Recenter",campActive?(campTracker?"Hide tracker":"Show tracker"):(show?"Hide numbers":"Show numbers"),"Worlds",
                 withHeart()?"WHOOP · "+heart.status():"Connect WHOOP","Save and open tools");
@@ -696,7 +701,7 @@ public final class LakeActivity extends Activity {
                 quickOpen=false;show=!campActive;
                 clearCorrections();hud.guide(null,true,false);
                 if(campActive)stopSetFilm();
-                else songs.camp(false,0,0,0);
+                else {songs.camp(false,0,0,0);songs.surf(false);}
                 js("window.engine.campfire("+campActive+")");
             }
             worldXR(heard||campActive?choice:-1);
@@ -721,6 +726,7 @@ public final class LakeActivity extends Activity {
         hud.clearTrace();hud.guide(null,!preview,calibration);
         songs.select(phones);
         songs.allow(preview||(sound&&!calibration));
+        songs.surf(campActive);
         if(!preview)micPolicy.start();
         top=preview?"Deep Waves":"Listening to the room…";
         sub=preview?"Preview   ·   Pinch to close":"Breathe naturally   ·   No setup needed";
@@ -792,6 +798,9 @@ public final class LakeActivity extends Activity {
         if(calibration){
             if(SessionInput.intentional(action,x,y))stop();
             return;
+        }
+        if(screen==HOME&&active&&campActive&&SessionInput.campTools(action,x,y)){
+            screen=TOOLS;clearCorrections();note="";hud.invalidate();redraw();return;
         }
         // Off-target releases never hide the controls.
         if(screen==HOME&&active&&"pinch".equals(action))return;
@@ -922,6 +931,7 @@ public final class LakeActivity extends Activity {
                     if(screen==CHECK_RESULT)clearCheck();
                     focused=false;suspendHeart();stop(true);break;
                 case "ready":
+                    Log.i(TAG,"Startup "+detail+" "+(SystemClock.elapsedRealtime()-openedAt)+" ms");
                     if(!active)animateXR(.45f,0,.24f,0,0,0,0,0);
                     redraw();startWhenWorn();break;
                 case "pinch":

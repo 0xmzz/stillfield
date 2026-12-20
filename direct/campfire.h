@@ -12,7 +12,11 @@ uniform vec4 eyeQuat,bounds,fire;
 uniform vec3 fuel;
 uniform vec4 air[2];
 uniform vec4 impact;
+uniform vec2 bankAngle;
 uniform float quench;
+uniform vec4 burnSources;
+uniform vec4 fireFeet[3];
+uniform vec2 coalState;
 uniform vec2 gatherSoft;
 uniform vec3 eyePos;
 uniform float seconds;
@@ -20,9 +24,29 @@ uniform highp sampler3D grain;
 uniform highp sampler2DArray surfaceTex,hearth;
 uniform float rustle;
 uniform highp sampler2D lakeTex;
+uniform highp sampler2D deepSky,soilMap,soilRelief;
+uniform highp sampler2D seaFrame;
+uniform bool swellReady;
+uniform vec4 swash;
+uniform float skyFootprint;
+uniform vec4 weatherMotion;
+uniform bool scanned;
+uniform highp sampler2D pitColor,pitDepth;
+uniform vec4 pitRect;
+uniform highp sampler2DArray rayField;
+uniform highp sampler2D emberField;
+uniform float bounceGain;
+#ifdef CAMP_STEP
+uniform highp sampler3D motionAtlas;
+uniform vec3 motionFrame[2];
+uniform float motionBlend;
+#endif
+uniform vec4 rayWeights[2];
+uniform vec4 lightMix;
+uniform vec3 fireCentre;
 #if defined(CAMP_STEP) || defined(CAMP_CACHED)
 uniform highp sampler3D cloud;
-const vec3 origin3=vec3(-1.09,.054,-1.23),extent3=vec3(2.18,1.901,1.91);
+const vec3 origin3=vec3(-.84,.054,-1.06),extent3=vec3(1.68,1.58,1.64);
 #endif
 const float TAU=6.28318530718;
 const vec3 seat=vec3(0.,.77,2.24);
@@ -104,22 +128,187 @@ vec3 blackBody(float x){
     x=max(0.,x);
     return vec3(1.-exp(-4.3*x),1.-exp(-1.27*x*x),1.-exp(-.51*x*x*x));
 }
+// The far ridge and galaxy turn only with the viewing ray. The drifting
+// layers below them sit on curved shells at finite altitude in both eyes.
+vec2 sphereUV(vec3 d){
+    return vec2(.5+atan(d.x,-d.z)/TAU,.5-asin(clamp(d.y,-1.,1.))/3.14159265);
+}
+)GLSL"
+#include "offshore155.glsl.inc"
+R"GLSL(
+// The catalogue lives in an equal-area disc. Its coordinates use
+// direction alone, so there is no seam or pole on the visible sky.
+vec3 shoreline(vec3 d,float t){
+    float storm=weatherMotion.x;
+    float veil=1.-smoothstep(.015,.31,d.y);
+    vec4 cove=vec4(0.,0.,0.,1.);
+    if(d.y<.687 && (d.y<.21 || d.z>-.58)){
+        // Finite-depth wooded headlands. Keep the opposite mountain range
+        // at infinity, without moving the star field with the nearer trees.
+        float bank=smoothstep(-.51,.18,d.z);
+        vec3 delta=eyePos*vec3(1.,.71,1.);
+        vec3 land=normalize(d+delta*(bank*.0165));
+        vec2 st=sphereUV(land);
+        cove=textureLod(deepSky,vec2(st.x,st.y*2.-.5),.09);
+        cove.a=mix(cove.a,1.,smoothstep(.628,.687,d.y));
+        if(cove.a<.004)return cove.rgb*(.84-.20*dusk);
+    }
+    vec2 uv=.5+.4875*d.xz*inversesqrt(1.+max(-.03,d.y));
+    vec3 gal=textureLod(lakeTex,uv,skyFootprint).rgb;
+    float path=.42/(d.y+sqrt(d.y*d.y+.052));
+    vec2 plane=d.xz*path;
+    vec2 low=plane*(1.-eyePos.y/112.)+eyePos.xz*.00194;
+    vec4 bank=textureLod(weatherMap,vec3(low+vec2(.64,.42)-weatherMotion.yz,0.),.38+veil*1.35);
+    vec2 high=mat2(.31,-.48,.67,.23)*plane+vec2(.44,.16)-weatherMotion.yz*.43;
+    vec2 vapour=textureLod(weatherMap,vec3(high,0.),.84+veil).ba;
+    float twinkle=(bank.r-.5)*.49+(bank.g-.5)*.18;
+    gal+=max(gal-.32,vec3(0.))*twinkle;
+    float depth=smoothstep(.031,.48,d.y);
+    float opacity=mix(.176,.342,storm)*(1.-.87*depth);
+    float wisps=(.047+.039*storm)*vapour.x;
+    float cover=opacity*bank.b+wisps*(1.-bank.b);
+    vec3 daylight=mix(vec3(.112,.118,.145),vec3(.043,.061,.099),depth);
+    vec3 sky=mix(gal*1.195,daylight,.72*veil);
+    sky=mix(sky,vec3(.033,.043,.071),cover)+
+        vec3(.128,.152,.206)*(bank.a*opacity+vapour.y*.077*(1.-bank.b));
+    // Place the rain behind the photographed headlands and in front of stars.
+    sky=offshoreSky(sky,d,bank.rg-.5,.18);
+    return mix(cove.rgb*.84,sky,cove.a)*(.98-.217*dusk);
+}
 vec3 valley(vec3 d,float t){
+    if(scanned)return shoreline(d,t);
     float az=atan(d.x,-d.z),el=asin(clamp(d.y,-1.,1.));
     float e=el-.026;
     float u=.5+.5*d.x*inversesqrt(max(.00001,dot(d.xz,d.xz)));
     float v=.554-e*1.28;
     if(v>.56)v+=.0018*(noise(vec3(az*24.,e*313.-.42*t,0.))-.5);
     vec3 plate=textureLod(lakeTex,vec2(u,clamp(v,.001,.999)),0.).rgb;
-    float top=smoothstep(.285,.441,e);
-    vec3 nightSky=mix(vec3(.032,.067,.140),vec3(.003,.012,.033),smoothstep(.41,1.3,el));
+    // A single celestial sphere at infinity. Keep the low alpine ridge.
+    float top=smoothstep(.15,.365,e);
+    vec3 nightSky=mix(vec3(.026,.043,.10),vec3(.001,.004,.014),smoothstep(.15,1.,el));
+    vec3 stars=vec3(0.);
     if(top>0.){
-        vec3 stars=flux(d*315.).rgb;
-        nightSky+=vec3(.83,.91,1.)*smoothstep(.86,.99,stars.x)*smoothstep(.44,.8,stars.y);
+        vec2 st=vec2(.5+az/TAU,.5-el/3.14159265);
+        stars=textureLod(deepSky,vec2(st.x,st.y*2.-.5),.22).rgb;
     }
-    vec3 col=mix(plate*vec3(.74,.82,.94),nightSky,top);
+    vec3 col=mix(plate*vec3(.63,.71,.87),nightSky,top);
+    col+=stars*top*(.53+.66*dusk);
     col*=1.-.56*smoothstep(-.04,.21,-e);
+    // The distant lake catches a restrained, broken reflection from the
+    // hearth. It follows the water texture rather than painting a flat bar
+    // across the horizon, so the real landscape remains the main signal.
+    if(v>.55&&v<.99&&abs(az)<.43){
+    float waterMask=smoothstep(.55,.68,v)*(1.-smoothstep(.86,.99,v))*(1.-smoothstep(.025,.43,abs(az)));
+    float fireGlow=clamp(.24*heat+.18*catchLight+.16*bed+.30*rekindle,0.,1.);
+    float ripple=0.5+0.5*sin(az*38.+t*.21+1.6*sin(az*8.-t*.047)+e*57.);
+    ripple=0.56*ripple+0.44*(0.5+0.5*sin(az*91.-t*.37+e*131.));
+    col+=vec3(1.,.238,.052)*waterMask*fireGlow*(.009+.022*ripple)*
+         (0.72+0.28*smoothstep(.55,.78,v));
+    }
     return col*(1.-.77*dusk);
+}
+vec3 dirt(vec3 p,float lit,float depth,float wetFilm){
+    float r=length(p.xz);
+    float lod=clamp(log2(.69*depth*max(1.,depth*.59)),.04,4.);
+    vec2 st=p.xz*mat2(.31,-.137,.137,.31)+vec2(.73,.18);
+    // Relief stays in world space. Project a short distance into the gravel
+    // and sample the displaced normal and AO at the new point.
+    vec3 toEye=eyePos+seat-p;
+    vec2 parallax=(toEye.xz*mat2(.31,-.137,.137,.31))*.113/max(toEye.y,.4);
+    float h=textureLod(soilRelief,st,lod).b;
+    st-=parallax*(h-.368);
+    vec4 detail=textureLod(soilRelief,st,lod);
+    vec3 base=textureLod(soilMap,st,lod).rgb;
+    vec2 slope=mat2(.915,-.404,.404,.915)*(detail.rg-.5)*2.12;
+    vec3 N=normalize(vec3(slope.x,.89,slope.y));
+    vec3 L=fireCentre-p;
+    float shadow=0.;
+    if(lightMix.x<1. || r>1.70)
+        shadow=textureLod(soilMap,clamp(.5+p.xz/3.2,.001,.999),.83).a;
+    float indirect=0.,openSky=1.,coal=0.;
+    if(lightMix.y>0. && r<2.){
+        vec2 stGround=clamp(.5+p.xz*.25,vec2(.002),vec2(.998));
+        stGround.y*=.5;
+        float boundary=1.-smoothstep(1.70,2.,r);
+        if(lightMix.x>0.){
+            vec4 low=textureLod(rayField,vec3(stGround,0.),0.);
+            vec4 high=textureLod(rayField,vec3(stGround,1.),0.);
+            float v=dot(low,rayWeights[0])+dot(high,rayWeights[1]);
+            shadow=mix(shadow,v,lightMix.x*boundary);
+        }
+        // Distant soil receives negligible return from the pit. Avoid
+        // three texture reads per pixel beyond the contact region.
+        if(r<1.38){
+            float nearPit=1.-smoothstep(1.12,1.38,r);
+            vec4 a=textureLod(rayField,vec3(stGround,2.),0.);
+            vec4 b=textureLod(rayField,vec3(stGround,3.),0.);
+            vec4 exposure=textureLod(rayField,vec3(stGround,4.),0.);
+            indirect=nearPit*(dot(a*a,rayWeights[0])+dot(b*b,rayWeights[1]));
+            openSky=mix(1.,(.13+.87*exposure.r)*(.24+.76*exposure.g),nearPit);
+            coal=nearPit*exposure.b*exposure.b;
+        }
+    }
+    float lambert=max(0.,dot(N,normalize(L)));
+    float power=lit*(1.-.82*lightMix.w)+lightMix.z;
+    float intensity=power*2.78/(1.+.39*lightMix.z);
+    float att=shadow*intensity/(1.+3.7*dot(L,L));
+    vec3 sky=vec3(.180,.234,.326)*(.52+.48*N.y)*(1.-.26*dusk)*openSky;
+    vec3 lamp=vec3(1.,.554,.256)*(.075+1.56*lambert)*att;
+    lamp+=vec3(1.,.442,.159)*indirect*intensity*3.48;
+    lamp+=vec3(1.,.297,.067)*coal*(.56+bed+heat);
+    if(bounceGain>0. && r<1.28){
+        float spill=textureLod(emberField,.5+p.xz/2.56,0.).r;
+        // Shallow rays reach inside the pit and find gaps between rocks.
+        lamp+=bounceGain*spill*vec3(2.85,.78,.186)*(.53+.84*lambert)*(1.-.28*lightMix.y);
+    }
+    float ao=.235+.93*detail.a*detail.a;
+    return base*ao*(sky+lamp*(.97-.19*smoothstep(.94,2.4,r)))*(.42+.58*smoothstep(.78,.97,r));
+}
+// A gently sloping spit of gravel reaches back into the photographed
+// wooded bank. Air, sea, wet sand and the grain of the beach share metres.
+float strand(vec2 xz){
+    vec2 q=vec2(.79*xz.x-.145*xz.y,min(.0,xz.y-.39));
+    return length(q)-2.91+.204*sin(1.71*xz.x+.73*xz.y)+.118*sin(2.61*xz.y-3.13*xz.x);
+}
+vec3 coast(vec3 o,vec3 d,float lit,float t){
+    // True displaced geometry and depth testing replace the flat water
+    // intersection. Only evaluate the gravel under the wet fringe.
+    if(d.y>.043)return shoreline(d,t);
+    vec4 water=swellReady?textureLod(seaFrame,uv,0.):vec4(0.);
+    float inland=smoothstep(.12,.75,d.z);
+    float plane=max(.025,o.y)/max(.0001,-d.y);
+    float trail=inland*smoothstep(2.6,6.6,plane);
+    // Keep the photographed tree roots and branches in the coves.
+    float photo=max(smoothstep(.825,.982,d.x)*(1.-smoothstep(.06,.31,-d.y)),
+                    smoothstep(.83,.988,-d.x)*(1.-smoothstep(.06,.19,-d.y)));
+    if(photo>.001 && d.x>.81){
+        vec3 shoreRay=normalize(d+eyePos*vec3(1.,.71,1.)*(smoothstep(-.51,.18,d.z)*.0165));
+        vec2 st=sphereUV(shoreRay);
+        float trunk=textureLod(deepSky,vec2(st.x,2.*st.y-.5),.02).g;
+        photo*=.11+.89*(1.-smoothstep(.047,.108,trunk));
+    }
+    float cover=max(trail,photo*smoothstep(3.,6.4,plane));
+    water.rgb*=1.-.22*dusk;
+    if(water.a>.998&&cover<.001)return water.rgb;
+    if(cover>=.999)return shoreline(d,t);
+    vec3 land=vec3(0.);
+    if(water.a<.999){
+        if(plane>8.5||d.y>-.002)land=shoreline(d,t);
+        else{
+            vec3 p=o+d*plane;
+            float edge=strand(p.xz);
+            float film=smoothstep(swash.z-.28,swash.z+.11,edge);
+            float wet=max(.39*smoothstep(-1.28,.25,edge),film);
+            if(edge>1.41)land=shoreline(d,t);
+            else{
+                land=dirt(p,lit,plane,film)*(1.-.52*wet)+vec3(.011,.018,.028)*wet;
+                if(edge>.58)land=mix(land,shoreline(d,t),smoothstep(.58,1.4,edge));
+            }
+        }
+    }
+    vec3 result=land*(1.-water.a)+water.rgb;
+    if(cover>.001)result=mix(result,shoreline(d,t),cover);
+    return result;
 }
 float distanceToRay(vec3 ro,vec3 d,vec3 p){
     vec3 v=p-ro;
@@ -298,7 +487,7 @@ vec3 material(vec3 p,vec3 n,vec3 wood,float kind,float t,float intensity,vec3 ra
     vec3 glow=vec3(0.);
     float shade=1.,albedo=.5;
     float lod=log2(max(.6,hit*.78)*inversesqrt(max(.095,-dot(n,ray))));
-    float emberLight=1.-.14*gatherSoft.y;
+    float emberLight=(1.-.14*gatherSoft.y)*(1.+.066*coalState.y);
     // The impact warms only the patch under the puff and leaves a short
     // decaying wake. The patch stops following the head after the puff.
     vec3 coalSource=vec3(.79*impact.w,.099,.156+.068*impact.z);
@@ -307,12 +496,19 @@ vec3 material(vec3 p,vec3 n,vec3 wood,float kind,float t,float intensity,vec3 ra
     float fan=impact.z*bell*(1.-.68*dusk)*(1.+.21*quench);
     emberLight*=1.+.44*fan;
     if(kind==0.){
+        if(r>1.17){
+            vec4 field=scan(p.xz*.696,2.,lod-.14);
+            float shadeG=(.052+.88*field.r*field.r)*(.46+1.5*field.a);
+            return shadeG*(sky*.46+lamp*(.13+.58*field.g));
+        }
         float dirt=noise(p*5.7);
         vec4 gritA=scan(p.xz*.696,2.,lod-.14);
         vec4 gritB=vec4(.45,.5,.5,0.);
         if(r<.66)gritB=tile(p.xz*1.56,2.,lod+.11);
         n=normalize(n+vec3(gritA.g-.54,0.,gritA.b-.45)*2.13);
         albedo=(.063+.86*gritA.r*gritA.r)*(.53+.7*dirt)*(.53+1.32*gritA.a);
+        float micro=0.5+0.5*noise(p*31.0+vec3(.0,t*.006,0.));
+        albedo*=.88+.20*micro;
         // Beyond the close contact shadows the broad penumbra
         // changes very slowly. Avoid three shape tests per distant ray.
         if(r>1.55){
@@ -379,7 +575,11 @@ vec3 material(vec3 p,vec3 n,vec3 wood,float kind,float t,float intensity,vec3 ra
         float grit=clamp((chip.r-.12)*2.34,.10,1.12)*(.54+.83*chip.a);
         float bottom=.085+.915*smoothstep(-.005,.082,p.y+.032*(chip.a-.48));
         float litSide=smoothstep(-.18,.56,dot(face,normalize(l)));
-        vec3 reflection=vec3(1.,.61,.26)*pow(max(.0,dot(n,normalize(normalize(l)-ray))),15.)*.16;
+        // A rough mineral highlight breaks up the old plastic-looking
+        // pinpoint and keeps the stones matte away from the hearth.
+        float spec=max(.0,dot(n,normalize(normalize(l)-ray)));
+        vec3 reflection=vec3(1.,.61,.26)*
+            (pow(spec,15.)*.105+pow(spec,4.)*.018);
         vec3 light=sky*(.52+.58*max(.0,face.y))+
             lamp*(.078+2.21*litSide*slopeLight)+reflection*litSide*intensity;
         vec3 hot=vec3(.45,.084,.013)*inner*inner*(.17+.54*bed+.37*heat+.32*dusk);
@@ -413,7 +613,7 @@ vec3 material(vec3 p,vec3 n,vec3 wood,float kind,float t,float intensity,vec3 ra
         float emberFacing=max(0.,dot(n,-gap)*inversesqrt(max(.002,dot(gap,gap))));
         vec3 reflected=vec3(1.,.274,.048)*bell*emberRay*(.082+.92*emberFacing)*
             (.18+.48*bed+.53*dusk+.39*rekindle+2.35*impact.z);
-        float emberMode=smoothstep(.19,.86,dusk+.31*rekindle);
+        float emberMode=smoothstep(.19,.86,coalState.x+.31*rekindle);
         if(kind==2.){
             vec2 cut=wood.xy+vec2(.157*sin(id*3.),.19*cos(id*1.7));
             float rr=length(cut)+.086*(crust-.5);
@@ -476,7 +676,9 @@ vec3 material(vec3 p,vec3 n,vec3 wood,float kind,float t,float intensity,vec3 ra
             // making the entire upper bark light up like the coal bed.
             float sheltered=clamp(.19+.37*hotSide+.35*open+.24*small+.17*crust,.0,1.);
             float vein=coal*sheltered*(.52+.47*emberFacing);
-            float fluxHeat=mix(mix(activeHeat,coal,emberMode),vein,quench);
+            // Heat is retained along split grain and below the char crust.
+            float shelter=.41+.28*hotSide+.18*emberFacing+.28*open+.21*fissure;
+            float fluxHeat=mix(mix(activeHeat,coal*shelter,emberMode),vein,quench);
             vec3 ember=blackBody(fluxHeat*fluxHeat*1.19)*(.27+.51*pocket+.19*seam);
             return face+(ember+burning*vec3(.098,.014,.003)*hot*mix(source,1.,emberMode))*emberLight;
         }
@@ -494,22 +696,29 @@ struct Plume {
     float spread,h,gather,force;
     vec2 base,stream,tip,shift,space;
     vec3 mid,box;
+    vec4 pockets;
 };
 Plume plume(){
     Plume s;
-    s.spread=clamp(bed+.17*growth+.23*heat+.18*catchLight,0.,1.);
+    float localHeat=dot(burnSources,vec4(.25));
+    s.spread=clamp(bed+.17*growth+.23*heat+.18*catchLight+.11*localHeat,0.,1.);
+    // The four combustion lobes are kept as separate ignition pockets. Their
+    // small bias keeps a quiet bed alive while preserving uneven real fire.
+    s.pockets=clamp(burnSources*1.38+vec4(.14,.08,.12,.06)+
+                    vec4(.12*rekindle,.06*heat,.08*catchLight,.04*growth),0.,1.);
     s.base=air[0].xy;s.stream=air[0].zw;s.tip=air[1].xy;
     s.force=min(1.,1.11*length(mix(s.base,s.stream,.54)));s.gather=gatherSoft.x;
-    float burning=.476+.354*s.spread+.042*growth+.156*catchLight*(1.-quench);
+    float burning=.447+.40*s.spread+.037*growth+.104*catchLight*(1.-quench);
     // A side hit leaves the far side standing. A central jet flattens
     // the front and splits around the wood.
     float sideHit=min(1.,abs(impact.x)*3.23);
-    float bend=1.-(.46-.27*sideHit)*s.force+.10*air[1].z+.065*s.gather;
-    s.h=burning*bend*(1.-.81*quench)*(1.-.79*dusk)+.065*rekindle;
+    float bend=1.-(.55-.35*sideHit)*s.force+.10*air[1].z+.065*s.gather;
+    s.h=burning*bend*(1.-.81*quench)*(1.-.90*coalState.x)*
+        (.946+.101*localHeat)*(1.-.19*s.force)+.065*rekindle;
     s.shift=vec2(-.112,.141)*(1.-s.spread);
     // A surviving tongue starts near the hot patch then spreads to the
     // other splits as the fuel front is re-established.
-    s.shift.x+=.56*impact.w*impact.z*quench;
+    s.shift+=vec2(bankAngle.y,-bankAngle.x)*(.56*impact.w*impact.z*quench);
     vec2 top=(.24*s.stream+.52*s.tip)*vec2(1.16,1.);
     float extent=.088+.631*s.h;
     s.mid=vec3(s.shift.x+.45*top.x,extent+.07,s.shift.y+.42*top.y);
@@ -529,7 +738,8 @@ vec4 emitter(Plume s,vec3 p,float t,out vec3 velocity){
     // Wide mouth jet sampled in the local cross-section of the plume.
     // Back-project to approximate the source location of an advected tip.
     float lift0=smoothstep(.15,.80,p.y);
-    float dx=p.x-.33*lift0*stream.x-impact.x;
+    vec2 tangent=vec2(bankAngle.y,-bankAngle.x);
+    float dx=dot(p.xz-.33*lift0*stream,tangent)-impact.x;
     float dy=p.y-impact.y;
     float width=.15+.105*force+.047*lift0;
     float fan=1./(1.+(dx*dx+.39*dy*dy)/(width*width));
@@ -543,11 +753,11 @@ vec4 emitter(Plume s,vec3 p,float t,out vec3 velocity){
     vec2 jet=mix(mix(base,stream,lo),tip,hi)*contact;
     vec2 q=p.xz-shift;
     // A gust meets the near face first, then curls around the logs.
-    float exposed=clamp(.88+.68*q.y+.53*q.x*jet.x,.5,1.22);
+    float exposed=clamp(.88+.68*dot(q,bankAngle)+.53*dot(q,tangent)*dot(jet,tangent),.5,1.22);
     q-=(.115*base*lo+.227*stream*lo+.442*tip*hi)*exposed*contact*vec2(1.33,1.);
     // The fastest part of the jet is transparent. Heated gas curls up
     // from both sides of the channel as it reaches the back of the pit.
-    q.x-=clamp(dx*8.,-1.,1.)*.13*localForce*lo;
+    q-=tangent*(clamp(dx*8.,-1.,1.)*.13*localForce*lo);
     float r2=dot(q,q);
     if(r2>.236||p.y<.071||y>1.61)return vec4(0.);
     q*=1.+gather*(.135+.23*lo);
@@ -558,7 +768,7 @@ vec4 emitter(Plume s,vec3 p,float t,out vec3 velocity){
     // The advancing front divides at the crossed timber. The wake is
     // narrower for a soft puff and shifts with the incoming direction.
     vec2 side=vec2(-jet.y,jet.x);
-    float split=dot(q-vec2(impact.x,.01),side);
+    float split=dot(q-impact.x*tangent-.01*bankAngle,side);
     q-=side*(.138*clamp(split*12.,-1.,1.)+.094*cell.x)*lo;
     // Voice energy only agitates the thin upper sheet. It cannot change
     // fuel, heat, the core velocity, or the detector.
@@ -568,35 +778,123 @@ vec4 emitter(Plume s,vec3 p,float t,out vec3 velocity){
     vec4 curls=flux((f+.12*cell.rgb+.062*ripple.rgb)*vec3(27.,13.,25.)-vec3(0.,10.8,0.)*t)-.5;
     float detail=curls.x;
     float turbulent=.63*cell.w+.39*ripple.y+.19*detail;
-    float buoy=y+turbulent+flare;
-    float foot=1.-.44*smoothstep(.16,1.1,y);
+    // Shear rolls in opposite directions on either side of the hot core.
+    float swirl=sin(7.5*y-5.3*t+cell.w*4.2);
+    w+=vec2(-w.y,w.x)*(.32*swirl+.52*cell.x)*lo;
+    float buoy=y+turbulent+flare+.125*swirl*lo;
+    float foot=1.-.21*smoothstep(.16,1.1,y);
     vec2 p1=w-vec2(-.221,.086)*foot,p2=w-vec2(.237,-.064)*foot;
     vec2 p3=w-vec2(.078,.173)*foot,p4=w-vec2(-.123,-.195)*foot;
     // Thin folds follow the long axis of each split. They lose material
     // at different rates as they rise, curl, and pinch off.
-    float outer=max(.114-length(vec2(p1.x+.5*p1.y,1.48*p1.y))+.09*cell.y-.26*(1.-L)-.166*buoy,
-                    .118-length(vec2(1.38*p2.x-.42*p2.y,p2.y))-.082*ripple.x-.26*(1.-R)-.173*buoy);
-    float inner=max(.088-length(vec2(p3.x,1.74*p3.y+.48*p3.x))-.063*cell.x-.22*(1.-F)-.165*buoy,
-                    .116-length(vec2(.84*p4.x,1.48*p4.y-.4*p4.x))+.07*cell.w-.19*(1.-B)-.138*buoy);
-    float root=.097+.022*spread-.127*buoy-length(vec2(w.x+.34*w.y,1.16*w.y));
+    // Each plume consumes gas from the log sections immediately below it.
+    // Let each pocket shed gas at its own rate. Wrinkles travel up the
+    // flame, so tips tear away instead of the whole fire pulsing in sync.
+    float age=t-.56*p.y;
+    vec4 flick=vec4(cell.w,ripple.z,cell.x,ripple.y);
+    vec4 delta=clamp(burnSources-.44,-.44,.50)*(.052+.014*lo)
+        +(.012+.024*lo)*flick;
+    delta-=lo*vec4(.043,.045,.055,.021)*(.55+.45*sin(
+        vec4(3.21,4.76,2.38,3.8)*age+vec4(.31,4.81,1.24,2.55)+2.8*flick));
+    float outer=max(delta.x+.114-length(vec2(p1.x+.5*p1.y,1.48*p1.y))+.09*cell.y-.26*(1.-L)-.166*buoy,
+                    delta.y+.118-length(vec2(1.38*p2.x-.42*p2.y,p2.y))-.082*ripple.x-.26*(1.-R)-.173*buoy);
+    float inner=max(delta.z+.088-length(vec2(p3.x,1.74*p3.y+.48*p3.x))-.063*cell.x-.22*(1.-F)-.165*buoy,
+                    delta.w+.116-length(vec2(.84*p4.x,1.48*p4.y-.4*p4.x))+.07*cell.w-.19*(1.-B)-.138*buoy);
+    // Four offset roots prevent the lower flame from becoming one sheet.
+    // They fade independently as the local gas pockets are consumed.
+    // Each pocket sits on the same axis as its underlying thermal lobe.
+    // Avoid a uniform hot column as neighbouring plumes meet at the top.
+    vec4 affinity=exp2(-64.*vec4(dot(p1,p1),dot(p2,p2),dot(p3,p3),dot(p4,p4)));
+    float sourceHeat=min(1.,dot(s.pockets,affinity));
+    float root=.079+.017*spread+.024*sourceHeat*(1.-localForce)-.137*buoy-
+               length(vec2(w.x+.34*w.y,1.16*w.y));
     float core=max(max(inner,outer),root)+.059*detail+.053*cell.r+.029*curls.g;
-    float veil=(1.-smoothstep(.85,1.4,y))*(1.-smoothstep(.69,1.31,buoy))*(1.-.81*dusk);
+    float filament=.5+.5*sin(18.*w.x+7.*w.y+t*3.1+4.*ripple.g);
+    core+=.018*(filament-.5)*(1.-.46*quench);
+    float veil=(1.-smoothstep(.82,1.26,y))*(1.-smoothstep(.69,1.31,buoy))*(1.-.85*coalState.x*coalState.x);
     veil*=1.-smoothstep(.107,.225,r2);
     vec2 rim=abs(p.xz-mid.xz)/space;
     veil*=1.-smoothstep(.82,1.,max(rim.x,rim.y));
-    float edge=1.-smoothstep(.003,.029,abs(core-.006));
+    float edge=1.-smoothstep(.002,.023,abs(core-.003));
     float sheath=smoothstep(-.013,.018,core);
     float wick=smoothstep(.084,.202,p.y);
-    float density=(.25*sheath+.96*edge)*veil*wick*(1.-(.72-.57*off)*localForce*lo);
+    // Fuel is supplied unevenly by the splits, with a slow wandering
+    // ignition front. Filaments detach above the hotter pockets.
+    float pocket=.41+.59*(.5+.5*sin(14.*p.x+8.*p.z+1.82*t+6.*cell.w));
+    // Keep dark channels between roots and let each source shed its own
+    // filaments. This is cheaper than an additional volume lookup.
+    float pocketGain=mix(.915,1.21,sourceHeat);
+    float density=(.079*sheath+1.33*edge)*veil*wick*mix(pocket,.94,lo)*
+        pocketGain*(.88+.24*filament)*(1.-(.72-.57*off)*localForce*lo);
     // The stream strips reacting gas from exposed wood. Low, sheltered
     // pockets can continue to burn under the crossed logs.
     density*=1.-quench*(.59+.27*fan+.13*lo);
-    float temp=clamp(.304+core*3.23+.595*(1.-buoy)+.166*edge+.23*detail+.085*heat,.05,1.49);
+    float temp=clamp(.289+core*3.18+.582*(1.-buoy)+.166*edge+
+                     .23*detail+.12*sourceHeat+.085*heat,.045,1.49);
+#ifdef CAMP_STEP
+    // Sample the volume in the local, bent frame of the incoming jet.
+    // This modulates the source term. Transport and the old, displaced gas
+    // remain live even when the underlying 200-frame simulation wraps.
+    if(motionBlend>=0.){
+        float yaw=.31*sin(.82*t)+.18*s.stream.x+.08*sin(.373*t);
+        vec2 body=mat2(1.,yaw,-yaw,1.)*(q+.21*drift.xz+.025*ripple.xz);
+        vec3 tc=vec3(.50+body.x*1.04,.49+body.y*1.03,.102+.70*y+.017*cell.y);
+        tc=clamp(tc,vec3(.011),vec3(.989))*vec3(.2,.2,.125);
+        float a=textureLod(motionAtlas,motionFrame[0]+tc,0.).r;
+        float b=textureLod(motionAtlas,motionFrame[1]+tc,0.).r;
+        float sheet=mix(a,b,motionBlend);
+        float aperture=smoothstep(.03,.25,s.spread)*(.57+.43*sourceHeat);
+        float shell=sheet*(.53+1.42*sheet);
+        float contactGas=veil*wick*aperture*(1.-quench*(.63+.26*fan+.10*lo));
+        float tongues=contactGas*shell*(1.22-.50*localForce*lo);
+        float reactive=mix(mix(.44,.30,lo),.97,smoothstep(.04,.44,force))*density;
+        float hotGas=clamp(.42+.88*sheet-.21*y+.14*detail+.082*heat,.12,1.44);
+        temp=mix(temp,hotGas,tongues/max(.015,reactive+tongues));
+        density=reactive+max(0.,tongues);
+    }
+#endif
+    // Both the seed and the widening gases use the section that is actually
+    // releasing fuel. A cold log cannot make a flame because the bed is hot.
+    float supply=max(max(burnSources.x,burnSources.y),max(burnSources.z,burnSources.w));
+    float burn=max(max(fireFeet[0].w,fireFeet[1].w),fireFeet[2].w);
+    // Do not fill the entire stack with the first tiny flame. Broaden
+    // only as neighbouring pockets of gas join, or as the gas rises.
+    float crossWind=p.x-.33*jet.x*lo;
+    float lane=mix(fireFeet[0].w,fireFeet[1].w,smoothstep(-.23,-.025,crossWind));
+    lane=mix(lane,fireFeet[2].w,smoothstep(0.,.177,crossWind));
+    float feed=smoothstep(.006,.44,max(supply,.73*burn))*
+               mix(.22+.30*lo,1.,smoothstep(.032,.39,lane+.18*sourceHeat));
+    density*=feed;
+    // Close to the timber, inject three short, independently flickering
+    // reaction fronts. The volume carries them up between the taller sheets.
+    if(p.y<.51 && abs(p.z-.214)<.21 && abs(p.x)<.45 && burn>.001){
+        float anchor=0.;
+        for(int j=0;j<3;j++){
+            vec3 diff=p-fireFeet[j].xyz;
+            float rise=clamp(diff.y/.265,0.,1.);
+            vec2 v=diff.xz-(.78*stream+cell.xz*.55)*max(diff.y,0.)-.029*ripple.xz;
+            float sidewall=dot(v*vec2(10.4,21.),v*vec2(10.4,21.));
+            float leak=smoothstep(-.032,.012,diff.y)*(1.-smoothstep(.20,1.,rise));
+            float lip=clamp(1.13-sidewall+.65*detail-.46*rise,0.,1.);
+            float seatGas=fireFeet[j].w*leak;
+            anchor+=seatGas*lip;
+        }
+        float rootGas=anchor*(1.-quench)*(.81+.59*ripple.y+.42*detail);
+        density+=rootGas;
+        temp=mix(temp,.95+.24*detail,clamp(1.8*rootGas,0.,1.));
+    }
     float soot=smoothstep(.51,1.02,p.y)*(1.-smoothstep(1.05,1.7,p.y))*
         (1.-smoothstep(.02,.35,length(w))) * max(0.,.34+1.27*cell.w+.74*ripple.y);
     // Turbulence carries heat up and around the individual burning splits.
     vec2 flow=jet*(1.27+.54*lo)+side*clamp(split*5.,-.76,.76)*lo+.73*cell.xz+.39*ripple.xz-.64*q;
-    velocity=vec3(flow.x,.52+.61*temp+.53*cell.y+.28*air[1].z,flow.y);
+    // Two counter-rotating shear layers on the sides of the mouth jet.
+    // Push gas around the wood, lifting it again as it clears the impact.
+    float shear=localForce*lo*(1.-hi);
+    flow+=side*(split*3.2+.49*ripple.y)*shear;
+    float updraft=.45+.84*temp+.53*cell.y+.28*air[1].z;
+    updraft+=shear*(.43*smoothstep(.04,.18,abs(split))-.26*fan);
+    flow+=vec2(-w.y,w.x)*lo*(2.15*swirl+1.6*ripple.z);
+    velocity=vec3(flow.x,updraft,flow.y);
     return vec4(min(1.,density),temp*.625,soot,min(1.,density*temp*1.63));
 }
 #endif
@@ -617,12 +915,12 @@ void main (){
             // supplied by the logs. Older tongues rise, shear and cool.
             vec4 incoming=textureLod(cloud,(p-velocity*timeStep-origin3)/extent3,0.);
             float age=smoothstep(.17,.69,p.y);
-            float memory=exp(-timeStep*(mix(54.,20.,age)+45.*quench));
+            float memory=exp(-timeStep*(mix(46.,9.5,age)+45.*quench));
             float old=incoming.x*memory;
             float fresh=next.x*(1.-memory);
             float mass=old+fresh;
             float temperature=(old*incoming.y+fresh*next.y)/max(.002,mass);
-            next.x=max(.96*mass,next.x*(.82-.24*age));
+            next.x=max(.985*mass,next.x*(.81-.44*age));
             next.y=mix(next.y,temperature,clamp(old/max(.03,mass),0.,1.));
             next.z=mix(next.z,incoming.z,memory*.81);
             next.w=mix(next.w,incoming.w,exp(-timeStep*(8.6+21.*quench)));
@@ -631,7 +929,78 @@ void main (){
     imageStore(evolved,cell,next);
 }
 #else
+#ifdef CAMP_CACHED
+// Sample distinct regions of the isolated real flame. The wood, the shadow
+// cache and each eye's first opaque hit use the same metre-scale coordinates.
+// Each bank begins inside the split and is swept away from its own root.
+// Angled sheets change depth along X and rise in Z as the jet travels.
+uniform highp sampler2DArray flameFilm,plumeFilm;
+uniform vec4 slices[3],rootSize[3];
+vec2 exposure(highp sampler2DArray film,vec2 uv,vec3 pair,float gain){
+    // At a splice the next frame is from a matched segment, so the recorded
+    // vector to the adjacent source frame cannot be used across that boundary.
+    vec2 motion=(textureLod(film,vec3(uv,pair.x),0.).ba*255.-128.)*gain;
+    vec2 a=textureLod(film,vec3(uv-motion*pair.z,pair.x),0.).rg;
+    vec2 b=textureLod(film,vec3(uv+motion*(1.-pair.z),pair.y),0.).rg;
+    return mix(a,b,pair.z);
+}
+vec3 fireLayer(vec3 ro,vec3 rd,float hit,int i,vec3 root,vec2 band,float yaw){
+    vec4 clip=slices[i],size=rootSize[i];
+    if(clip.w<.004)return vec3(0.);
+    vec3 rel=ro-root;
+    // Each eye sees the same curled fire surfaces. Swivel the group about
+    // its actual roots, then project the world-space wind into that basis.
+    mat2 plane=mat2(bankAngle.y,bankAngle.x,-bankAngle.x,bankAngle.y);
+    rel.xz=plane*rel.xz;
+    rd.xz=plane*rd.xz;
+    vec2 flow=mix(air[0].zw,air[1].xy,.49)*size.z*vec2(1.81,1.);
+    flow=plane*flow;
+    // The plane normal includes the wind-lift slope. Evaluate an additional
+    // curved displacement (bow and fluting) in log space, never screen space.
+    vec3 normal=vec3(-yaw,yaw*flow.x-flow.y,1.);
+    float inv=1./min(-.24,dot(rd,normal));
+    float z=-dot(rel,normal)*inv;
+    vec3 q=rel+rd*z;
+    float x=q.x-flow.x*q.y;
+    if(abs(x)>size.x*1.14||q.y<-.105||q.y>size.y+.113)return vec3(0.);
+    float bow=min(.076,x*x*1.35)+.026*sin(14.*x+7.*q.y+float(i))*smoothstep(0.,.20,q.y);
+    z+=inv*bow;
+    if(z<0.||z>hit)return vec3(0.);
+    q=rel+rd*z;
+    float h=(q.y-.08*q.x)/size.y;
+    if(h<=0.||h>=1.)return vec3(0.);
+    vec3 eddy=flux(q*vec3(7.,4.6,9.)+vec3(2.*float(i),-1.42*seconds,.27*seconds)).xyz-.5;
+    float sweep=1.99*(plane*mix(air[0].xy,air[1].xy,smoothstep(.03,.61,h))).x*size.z;
+    bool routed=size.w>1.5;
+    // The bottom of a flame grips the split. Older hot gas climbs through
+    // the shear layer and can coil sideways or separate above the root.
+    float lift=smoothstep(.03,.81,h);
+    x=(q.x-q.y*(sweep+.095*eddy.x)-(.014+.075*lift)*eddy.z)/size.x;
+    float cut=1.-smoothstep(routed?.405:.335,.50,abs(x));
+    if(cut<=0.)return vec3(0.);
+    vec2 uv0=vec2(routed?.5+(i==2?-x:x):band.x+x*band.y,h+.061*eddy.y*h+(routed?.122:0.));
+    vec2 filmed;
+    if(routed)filmed=exposure(plumeFilm,uv0,clip.xyz,clip.y==clip.x+1.?1./960.:0.);
+    else filmed=exposure(flameFilm,uv0,clip.xyz,1./1280.);
+    float red=filmed.x, gold=min(red,filmed.y);
+    float weight=clip.w*cut*(1.-.68*smoothstep(.03,.38,quench)*h)*(1.-.65*smoothstep(.68,.99,h));
+    // At the foot our split wood supplies the light. Do not reproduce
+    // fine static outlines of twigs from the camera plate on the new logs.
+    if(routed)weight*=mix(.38,1.,smoothstep(.008,.165,h));
+    return weight*vec3(red*red*(3.28+1.05*gold),gold*gold*3.86,
+                          gold*gold*(.37+1.32*gold*gold));
+}
+vec3 tongues(vec3 ro,vec3 rd,float hit){
+    vec3 f=fireLayer(ro,rd,hit,0,fireFeet[0].xyz,vec2(.222,.39),-.38);
+    f+=fireLayer(ro,rd,hit,1,fireFeet[1].xyz,vec2(.496,.57),.23);
+    f+=fireLayer(ro,rd,hit,2,fireFeet[2].xyz,vec2(.798,.398),-.44);
+    return f;
+}
+#endif
 vec3 flame(vec3 ro,vec3 rd,vec3 bg,float hit,float t){
+    // The volume is sampled as translucent reaction sheets.  A low-frequency
+    // fold keeps each tongue readable while a second, stable detail field
+    // opens small gaps so the fire does not collapse into one orange wall.
     Plume s=plume();
     vec3 inv=mix(vec3(-1.),vec3(1.),step(vec3(0.),rd))/max(abs(rd),vec3(.00001));
     vec3 a=(s.mid-ro)*inv,span=abs(inv)*s.box;
@@ -639,55 +1008,101 @@ vec3 flame(vec3 ro,vec3 rd,vec3 bg,float hit,float t){
     float start=max(.0,max(near.x,max(near.y,near.z)));
     float finish=min(hit,min(far.x,min(far.y,far.z)));
     if(start>=finish)return bg;
+#ifdef CAMP_CACHED
+    // Very short rays end on log faces. Bound work by the actual gas
+    // path while keeping the full grid and both eyes at native resolution.
+    float intervals=rootSize[0].w>.5 ? clamp((finish-start)*16.5,4.,14.) :
+                                      clamp((finish-start)*27.,7.,23.);
 #ifdef CAMP_LOW
-    const int steps=14;
-#elif defined(CAMP_CACHED)
+    intervals=clamp(intervals*.8,4.,14.);
+#endif
+    int steps=int(ceil(intervals));
+#elif defined(CAMP_LOW)
     const int steps=19;
 #else
     const int steps=36;
 #endif
-    // Cull the empty corners above the fuel before sampling the field.
     float minY=ro.y+min(start*rd.y,finish*rd.y);
-    float bound=mix(s.space.x,.285+.51*abs(s.tip.x),smoothstep(.59,1.16,(minY-.136)/s.h));
+    float bound=mix(s.space.x,.285+.51*abs(s.tip.x),smoothstep(.59,1.16,(minY-.136)/max(.02,s.h)));
     if(abs(ro.x-s.mid.x+(start+finish)*.5*rd.x) > bound+.5*(finish-start)*abs(rd.x))return bg;
-    // The projected plume is a slanted column, not the full enclosing
-    // box. Reject rays that miss it, including on long lateral gusts.
     float midRay=(start+finish)*.5;
-    float liftAt=smoothstep(.03,1.04,(minY-.136)/s.h);
+    float liftAt=smoothstep(.03,1.04,(minY-.136)/max(.02,s.h));
     vec2 spread=vec2(.274+.178*s.spread,.261+.165*s.spread);
     vec2 dist=abs(ro.xz+midRay*rd.xz-s.shift-(.28*s.stream+.40*s.tip)*liftAt);
     if(any(greaterThan(dist,spread+(.5*(finish-start))*abs(rd.xz)+.19*abs(s.tip))))return bg;
+#ifdef CAMP_CACHED
+    // A fractional last sample avoids a whole-ray phase jump at each
+    // transition in step count as the viewer moves across the logs.
+    float st=(finish-start)/intervals;
+#else
     float st=(finish-start)/float(steps);
+#endif
     mediump vec3 color=vec3(0.);
     mediump float tr=1.,fume=0.;
     vec3 p=ro+rd*(start+.49*st);
     for(int i=0;i<steps;i++,p+=rd*st){
+        float segment=st;
 #ifdef CAMP_CACHED
-        // Restore small curls lost to interpolation on the transport grid.
-        // Evaluate this in the same world coordinates in each eye.
-        mediump vec4 eddy=flux(p*vec3(19.2,9.3,17.1)-vec3(.39,8.2,-.13)*t)-.5;
+        segment=st*min(1.,intervals-float(i));
+        p-=rd*(.49*(st-segment));
+        // Skew the detail field away from the voxel axes to keep rolling
+        // gas from revealing the horizontal lattice, especially up close.
+        vec3 q=p*vec3(29.6,10.6,23.2);
+        mediump vec4 eddy=flux(q+q.yzx*vec3(.27,.31,-.23)-vec3(2.66,9.3,-.24)*t)-.5;
         float lift=smoothstep(.15,.83,p.y);
-        vec3 swept=p+eddy.xyz*(.031+.053*lift);
+        vec3 swept=p+eddy.xyz*(.018+.055*lift);
         mediump vec4 hot=textureLod(cloud,(swept-origin3)/extent3,0.);
-        // Concentrate light in the folds of the reaction sheet.
-        mediump float density=max(0.,(hot.x-.113-.057*lift+.093*eddy.w)*(1.76+1.46*eddy.w));
-        hot.y+=.31*eddy.y+.048*lift;
+        // Sharper, stretched burning fronts. Broken translucent pockets
+        // reveal darker timber behind them rather than an even orange veil.
+        mediump float edge=hot.x-.175-.083*lift+.218*eddy.w;
+        mediump float density=max(0.,edge)*(2.06+1.92*eddy.w);
+        hot.y+=.26*eddy.y+.038*lift+.082*hot.w;
 #else
         vec3 velocity;
         vec4 hot=emitter(s,p,t,velocity);
         float density=hot.x;
 #endif
-        mediump float temp=max(0.,hot.y*1.60);
-        mediump float gold=temp*temp;
-        mediump vec3 light=vec3(3.12,.296,.009)*temp+vec3(.53,1.38,.49)*gold*gold;
-        light+=vec3(.068,.143,.54)*(1.-smoothstep(.132,.274,p.y))*(1.-min(1.,temp));
-        mediump float opacity=min(.82,st*7.42*density);
-        color+=tr*opacity*light;
+        // Break the reaction sheet into connected ribbons.  The fields vary
+        // gently in time so the flame folds naturally without strobing.
+#ifdef CAMP_CACHED
+        mediump vec4 fold=eddy;
+#else
+        vec4 fold=flux(p*vec3(23.,14.,21.)-vec3(.19,5.7,-.31)*t)-.5;
+#endif
+        mediump float ribbon=smoothstep(-.18,.26,fold.x+.42*fold.w+.17*fold.y);
+        mediump float holes=smoothstep(-.24,.22,fold.z+.34*fold.y);
+        density*=mix(.28,1.29,ribbon)*mix(.51,1.21,holes);
+        float tear=smoothstep(.28,.92,p.y);
+        vec2 uvw=abs((p.xz-s.mid.xz)/s.space);
+        density*=1.-smoothstep(.79,.99,max(uvw.x,uvw.y));
+        density*=1.-.41*tear*(1.-ribbon);
+        density*=1.-min(.59,s.force*1.14)*smoothstep(.38,.72,p.y);
+        mediump float temp=clamp(hot.y*1.65,0.,1.42);
+        mediump float core=temp*temp;
+        mediump vec3 emission=vec3(3.62,.415,.037)*temp+vec3(.25,1.54,.56)*core*core;
+        emission+=vec3(.048,.107,.414)*(1.-smoothstep(.132,.274,p.y))*(1.-min(1.,temp));
+        // Let hot soot build toward the tip while preserving transparent gaps.
+        mediump float tipFade=1.-.24*smoothstep(.72,1.28,p.y);
+        mediump float opacity=min(.69,segment*(7.58*density*tipFade));
+        color+=tr*opacity*emission;
         tr*=1.-opacity;
-        fume+=st*hot.z;
+        fume+=segment*hot.z*(.72+.28*holes);
     }
-    vec3 outColor=bg*tr*tr+vec3(1.)-exp(-color*1.24);
-    return mix(outColor,vec3(.45,.414,.43),min(.26,fume*.47));
+    // Preserve the dark bark and stone through the translucent flame edge.
+#ifdef CAMP_CACHED
+    if(rootSize[0].w>.5){
+        // Keep the 3D thermal volume in the gaps. It no longer needs to
+        // supply the entire bright surface, which used to hide the wood.
+        float share=mix(rootSize[1].w>1.5?.46:.61,.74,max(quench,coalState.x))*(1.-.43*smoothstep(.11,.45,wind));
+        color*=share;
+        tr=mix(1.,tr,share);
+    }
+#endif
+    vec3 outColor=bg*tr+vec3(1.)-exp(-color*(1.03-.21*min(.18,.19*fume)));
+    // A sparse grey veil is preferable to a solid orange silhouette at the
+    // outer edge of a flame.
+
+    return mix(outColor,vec3(.33,.31,.30),min(.16,fume*.29));
 }
 void main(){
     vec3 v=normalize(vec3(mix(bounds.xz,bounds.yw,uv),-1.));
@@ -695,25 +1110,32 @@ void main(){
     vec3 o=eyePos+seat;
     float t=seconds;
     float lit=(.66+.61*bed+.24*growth+.44*catchLight+.28*heat-.17*wind
-        +.083*sin(2.61*t+1.83*sin(1.9*t))+.057*sin(5.41*t+2.18))*(1.-.78*dusk)+.25*rekindle;
+        +.083*sin(2.61*t+1.83*sin(1.9*t))+.057*sin(5.41*t+2.18))*(1.-.78*coalState.x)+.25*rekindle;
     lit*=1.-.87*quench;
+    // Most of the image is beyond the heated volume.
+    if(d.y>.74 && o.y>.87){
+        C=vec4(displayColor(scanned?shoreline(d,t):valley(d,t)),1.);return;
+    }
     float hit=1000.,kind=-1.;
     vec3 n=vec3(0.,1.,0.),wood=vec3(0.),axis=vec3(1.,0.,0.);
     if(d.y<-.001){
         float ground=-o.y/d.y;
         vec3 g=o+d*ground;
         float r=length(g.xz);
-        if(r<3.66||(r<4.64&&r<3.66+.77*noise(g*2.)+.19*noise(g*18.))){
+        if(r<3.66){
             hit=ground;kind=0.;
         }
     }
     vec3 toward=vec3(0.,.10,0.)-o;
     vec3 offset=toward-d*dot(d,toward);
-    if(dot(offset,offset)<1.07){
-        if(abs(offset.y)<.167+abs(d.y)*1.01){
-            for(int i=0;i<15;i++)stone(hit,n,kind,o,d,rockPos[i],rockScale[i]);
+    if(!scanned&&dot(offset,offset)<1.07){
+        if(!scanned&&abs(offset.y)<.167+abs(d.y)*1.01){
+            for(int i=0;i<15;i++){
+                stone(hit,n,kind,o,d,rockPos[i],rockScale[i]);
+            }
         }
         if(distanceToRay(o,d,vec3(0.,.21,0.))<.71){
+        if(!scanned){
         timber(hit,n,wood,axis,kind,o,d,vec3(-.43,.101,-.29),vec3(.415,.118,-.139),.114,1.);
         timber(hit,n,wood,axis,kind,o,d,vec3(.251,.087,-.39),vec3(.116,.090,.433),.098,2.);
         timber(hit,n,wood,axis,kind,o,d,vec3(-.413,.103,.257),vec3(.332,.164,.162),.096,3.);
@@ -722,6 +1144,7 @@ void main(){
         timber(hit,n,wood,axis,kind,o,d,vec3(-.401,.153,-.104),vec3(.259,.302,.042),.073,6.);
         timber(hit,n,wood,axis,kind,o,d,vec3(-.27,.175,.332),vec3(.109,.313,-.125),.042,7.);
         timber(hit,n,wood,axis,kind,o,d,vec3(-.364,.07,.29),vec3(.129,.217,.34),.029,8.);
+        }
         {
             if(distanceToRay(o,d,vec3(-.041,.039,.249))<.506){
                 for(int i=0;i<12;i++)stone(hit,n,kind,o,d,coalPos[i],coalScale[i]);
@@ -729,23 +1152,65 @@ void main(){
         }
         }
     }
-    vec3 col;
-    if(kind<0.)col=valley(d,t);
-    else{
-        vec3 p=o+d*hit;
-        col=material(p,n,wood,kind,t,lit,d,hit,axis);
-        if(kind==0.&&dot(p.xz,p.xz)>4.41)col=mix(col,valley(d,t)*.57,smoothstep(2.1,4.3,length(p.xz)));
+    // Resolve the depth and coverage first. Skip the expensive gravel,
+    // water and sky lookups behind opaque wood. Keep antialiased edge texels.
+    vec4 face=vec4(0.);
+    float faceDepth=1000.;
+    if(scanned){
+        vec2 coord=(uv-pitRect.xy)/pitRect.zw;
+        if(all(lessThan(abs(coord-.5),vec2(.5)))){
+            face=textureLod(pitColor,coord,0.);
+            float z=textureLod(pitDepth,coord,0.).r;
+            if(z<1.)faceDepth=.03/((1.-z)*(-v.z));
+        }
     }
+    vec3 col=face.rgb;
+    if(face.a<.99999){
+        vec3 behind;
+        if(scanned)behind=coast(o,d,lit,t);
+        else if(kind<0.)behind=valley(d,t);
+        else{
+            vec3 p=o+d*hit;
+            float radius=length(p.xz);
+            float wet=0.;
+            if(kind==0.&&radius>2.43){
+                wet=radius+.26*noise(p*2.7)+.094*noise(p*16.);
+                wet=smoothstep(2.79,3.44,wet);
+            }
+            if(wet>=1.)behind=valley(d,t);
+            else{
+                behind=material(p,n,wood,kind,t,lit,d,hit,axis);
+                if(wet>0.)behind=mix(behind,valley(d,t),wet);
+            }
+        }
+        col+=(1.-face.a)*behind;
+    }
+    if(faceDepth<1000.)hit=faceDepth;
     // Broad phase for the two eye rays. Most of the image never comes
     // close to the transport grid, even for the widest crosswind.
     vec3 reach=toward+vec3(0.,.58,0.);
     vec3 miss=reach-d*dot(reach,d);
     float radius=1.09+.79*max(length(air[0].zw),length(air[1].xy));
-    if(dot(miss,miss)<radius*radius)col=flame(o,d,col,hit,t);
+    float ahead=dot(reach,d);
+    if(ahead>-.68&&dot(miss,miss)<radius*radius){
+        col=flame(o,d,col,hit,t);
+#ifdef CAMP_CACHED
+        if(rootSize[0].w>.5 && dot(miss,miss)<1.17){
+            vec3 e=tongues(o,d,hit);
+            // Existing pit colour is in display units. Combine via residual
+            // transmittance so overlap rolls into gold instead of hard clipping.
+            col+=max(vec3(0.),1.-col)*(1.-exp(-e));
+        }
+#endif
+    }
+    if(ahead<0.||dot(miss,miss)>2.43){
+        C=vec4(displayColor(col),1.);return;
+    }
     float halo=distanceToRay(o,d,vec3(.19*air[0].z,.46-.248*quench,-.03+.19*air[0].w));
-    col+=vec3(1.,.345,.061)*lit*(.152*exp(-2.87*halo)+.136*exp(-9.2*halo));
-    float breathGlow=distanceToRay(o,d,vec3(impact.w,.189,.221));
-    col+=vec3(.33,.077,.012)*impact.z*exp(-7.8*breathGlow);
+    col+=vec3(1.,.37,.068)*lit*(.078*exp(-3.59*halo)+.103*exp(-8.2*halo));
+    vec2 glowPoint=vec2(bankAngle.y,-bankAngle.x)*impact.w+.221*bankAngle;
+    float breathGlow=distanceToRay(o,d,vec3(glowPoint.x,.189,glowPoint.y));
+    col+=vec3(.31,.084,.013)*impact.z*exp(-7.8*breathGlow);
     float cinder=distanceToRay(o,d,vec3(-.13+.14*rekindle,.205,.157));
     col+=vec3(1.,.206,.026)*(.19*dusk+.12*heat+.15*rekindle)*exp(-4.3*cinder)*(1.-.14*gatherSoft.y);
     C=vec4(displayColor(col),1.);
@@ -760,34 +1225,81 @@ uniform vec4 eyeQuat,bounds,fire;
 uniform vec3 fuel;
 uniform vec4 air[2];
 uniform vec4 impact;
+uniform vec2 bankAngle;
 uniform vec2 gatherSoft;
 uniform vec3 eyePos;
 uniform float seconds;
+uniform float sparkClock;
+uniform vec4 cinder[48],trail[48],pitRect;
+uniform highp sampler2D pitDepth;
+uniform bool scanned;
 out vec2 spot;
 out float glow;
 float seed(float id){return fract(sin(id*63.271+4.62)*8174.31);}
+const float EVENT_TIME[8]=float[8](2.40,8.60,14.70,23.90,31.70,42.80,50.10,58.60);
+const float EVENT_PAN[8]=float[8](-.72,.38,-.16,.64,-.51,.18,.77,-.32);
 void main(){
     float i=float(gl_VertexID/6);
     float blast=length(air[0].xy);
     int ix=gl_VertexID%6;
     spot=vec2(ix==1||ix==2||ix==4?1.:-1.,ix==2||ix==4||ix==5?1.:-1.);
+    // Spend 48 of the existing 128 slots on airborne carbon. Project the
+    // motion in each eye, so an oblique puff can turn across the whole pit.
+    if(i<48.){
+        int id=int(i);
+        vec4 ember=cinder[id],vel=trail[id];
+        glow=ember.w*1.72;
+        if(!scanned||glow<=0.){gl_Position=vec4(0.,0.,2.,1.);return;}
+        vec3 u=ember.xyz-eyePos-vec3(0.,.77,2.24);
+        vec3 p=u+2.*cross(-eyeQuat.xyz,cross(-eyeQuat.xyz,u)+eyeQuat.w*u);
+        vec3 v=vel.xyz+2.*cross(-eyeQuat.xyz,cross(-eyeQuat.xyz,vel.xyz)+eyeQuat.w*vel.xyz);
+        float z=-p.z;
+        if(z<=.036){gl_Position=vec4(0.,0.,2.,1.);return;}
+        vec2 l=bounds.xz,r=bounds.yw;
+        vec2 uv=((p.xy/z-l)/(r-l)-pitRect.xy)/pitRect.zw;
+        if(all(lessThan(abs(uv-.5),vec2(.5)))){
+            float hit=textureLod(pitDepth,uv,0.).r;
+            if(1.-.03/(z-.006)>hit){gl_Position=vec4(0.,0.,2.,1.);return;}
+        }
+        vec2 drift=v.xy+p.xy*v.z/z;
+        float speed=length(drift);
+        vec2 dir=speed<.001?vec2(0.,1.):drift/speed;
+        float width=vel.w*(.76+.18*seed(i+2.));
+        p.xy+=width*vec2(dir.y,-dir.x)*spot.x+dir*(width*1.31+min(.014,speed*.008))*spot.y;
+        gl_Position=vec4((2.*p.xy-z*(r+l))/(r-l),z-.06,z);
+        return;
+    }
+    // Reserve four sparks for each audible crack. Compute their position
+    // from age rather than multiplying scene time by a changing speed.
+    bool pop=i>=96.;
+    int eventIndex=clamp(int((i-96.)*.25),0,7);
+    float elapsed=mod(sparkClock-EVENT_TIME[eventIndex]+.056-.018*mod(i,4.)+64.,64.);
     float speed=.37+.41*seed(i+8.);
-    float q=fract(seconds*speed+seed(i));
-    float k=q/speed;
+    float q=pop?clamp(elapsed/(.39+.51*seed(i+22.)),0.,1.):fract(seconds*speed+seed(i));
+    float k=pop?q:q/speed;
     float travel=.32+q*(.65+.35*fuel.x)*(1.-.66*fuel.y)*(.53+1.54*seed(i+11.));
     float drift=.08*sin(4.*k+i)+.048*sin(7.*k+i*1.817);
     vec2 jet=mix(air[0].zw,air[1].xy,smoothstep(.05,.6,q));
     vec2 swirl=vec2(drift,.092*cos(3.7*k+i*4.63));
     vec2 originXZ=(vec2(.54*(seed(i+1.)-.5),.32*(seed(i+3.)-.5))+swirl*k)*
                   (1.-.28*gatherSoft.x);
-    originXZ.x+=impact.w*impact.z*.88*(1.-.61*q);
+    originXZ+=vec2(bankAngle.y,-bankAngle.x)*(impact.w*impact.z*.88*(1.-.61*q));
     originXZ+=jet*(.16+.86*seed(i+25.))*smoothstep(.0,.42,q);
+    if(pop){
+        originXZ.x=mix(.26*EVENT_PAN[eventIndex],originXZ.x,.55*q);
+        originXZ.y=.106+.094*seed(i)+q*originXZ.y;
+        travel=.31+q*(.78+.49*seed(i+7.)-.43*q);
+    }
     vec3 origin=vec3(originXZ.x,travel+.17*air[1].w*q,originXZ.y);
     glow=(1.-smoothstep(.46,1.,q))*smoothstep(0.,.14,q)*
          (1.-smoothstep(.18,.44,seed(i+22.)-.38*blast-.26*fire.z));
+    // More cinders are torn away in a gust but they don't stay white hot
+    // all the way up. Keep the four audible crack events independent.
+    glow*=.81*exp(-blast*(.41+1.35*q));
+    if(pop)glow=smoothstep(.0,.08,q)*(1.-smoothstep(.15,.92,q))*(1.+.49*seed(i));
     origin.x-=.13*(1.-fuel.x);
     glow*=smoothstep(.0,.32,.11+.23*fuel.x+.36*blast-.28*seed(i+14.)+.25*fuel.z)*(1.-.85*fuel.y);
-    float width=.0021+.0046*seed(i+4.);
+    float width=.0021+.0046*seed(i+4.)+(pop?.0015:0.);
     origin+=vec3(spot.x*width+spot.y*jet.x*width*1.7,spot.y*width*(1.9+1.1*blast),0.);
     vec3 u=origin-eyePos-vec3(0.,.77,2.24);
     vec3 p=u+2.*cross(-eyeQuat.xyz,cross(-eyeQuat.xyz,u)+eyeQuat.w*u);

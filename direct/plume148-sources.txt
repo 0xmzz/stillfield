@@ -1,0 +1,10 @@
+Stillfield • Campfire, central and right flame material (plume148.bin)
+Slow Motion of a Burning Firewood by Diego Sanchez on Pexels, video 8710513
+https://www.pexels.com/video/slow-motion-of-a-burning-firewood-8710513/
+Pexels License https://www.pexels.com/license/
+
+Changes by Stillfield include isolation of luminous gas above the wood,
+time sampling, exposure separation, shape comparison, motion estimation,
+motion-based sequencing, heat and air deformation, and animated local light.
+The source recording is not bundled. The separate left flame uses Larvis's
+Kaminfeuer material, credited and licensed in flame147-sources.txt.

@@ -1,0 +1,9 @@
+Stillfield • Split flame (flame147.bin)
+Adapted from Kaminfeuer.webm by Larvis, May 1, 2015
+https://commons.wikimedia.org/wiki/File:Kaminfeuer.webm
+Original and adapted flame material licensed under CC BY-SA 4.0
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes by Stillfield: spatial isolation, background removal, color extraction,
+temporal blending, optical flow estimation, regional light curves and 3D deformation.
+The texture and light curves can be rebuilt with prepare_flame147.py and the
+original file. The license above applies to the adapted material.

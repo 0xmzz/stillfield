@@ -4,7 +4,7 @@ The public source builds Campfire without optional film assets. Set JAVA_HOME,
 ANDROID_SDK_ROOT (or ANDROID_HOME), and ANDROID_NDK_HOME. The conventional
 debug keystore is read from the user's .android directory. This script never
 creates a key, contacts a service, or reads files outside this project and the
-configured toolchain locations.
+configured toolchain and optional flame asset locations.
 """
 from __future__ import annotations
 
@@ -133,7 +133,10 @@ def build() -> None:
 
         (assets / "engine.html").write_bytes(page())
         shutil.copyfile(ROOT / "public/assets/nightfall-alps.png", assets / "lake.png")
-        for name in ("fire1.pcm", "fire2.pcm", "fire-sources.txt"):
+        for name in ("fire1.pcm", "fire2.pcm", "surf154.pcm", "fire-sources.txt",
+                     "surf154-sources.txt", "sky152-sources.txt", "pit144-sources.txt",
+                     "wood147-sources.txt", "wood149-sources.txt", "split147-sources.txt",
+                     "flame147-sources.txt", "plume148-sources.txt", "camp-motion-sources.txt"):
             source = required_file(name, HERE / name)
             if name.endswith(".pcm") and (source.stat().st_size % 4 or source.stat().st_size < 96000 * 8):
                 fail(f"Invalid campfire audio {source}.")
@@ -145,19 +148,43 @@ def build() -> None:
             "-target", "8", "-classpath", android_jar, "-d", classes, *sources)
         run(build_tools / "d8.bat", "--min-api", "29", "--lib", android_jar,
             "--output", dex, *classes.rglob("*.class"))
-        for name, size in (("fire-tiles.bin", 512 * 512 * 4 * 3),
-                           ("hearth.bin", 1024 * 1024 * 4 * 3)):
-            if (HERE / name).stat().st_size != size:
-                fail(f"Invalid {name}. Regenerate it with the documented tool.")
-
+        # The source checkout works offline without either optional third-party
+        # bake. If supplied, use only these two exact processed files.
+        flags = []
+        optional = {"camp-motion.bin": "SF_NO_MOTION", "plume148.bin": "SF_NO_PLUME"}
+        local_fire = Path(os.environ.get("STILLFIELD_FIRE_ASSETS", HERE)).resolve()
+        for line in (HERE / "assets.sha256").read_text(encoding="ascii").splitlines():
+            expected, name = line.split()
+            source = (local_fire if name in optional else HERE) / name
+            if name in optional and not source.is_file():
+                flags.append("-D" + optional[name])
+                print("Alternate fire path without", name, flush=True)
+                continue
+            with source.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                    fail(f"Asset checksum mismatch for {name}.")
+            if name in optional:
+                target = "optional-motion.bin" if name == "camp-motion.bin" else "optional-plume.bin"
+                shutil.copyfile(source, tmp / target)
+        basis = hashlib.sha256()
+        for mesh in ("pit144.bin", "wood149.bin"):
+            basis.update((HERE / mesh).read_bytes())
+        basis.update((HERE / "hearth_basis.h").read_bytes().replace(b"\r\n", b"\n"))
+        if basis.hexdigest() != "0d085b96d2ec63019570930c6957fdd9509652c00a62120541fcab56574124c9":
+            fail("Hearth geometry or basis changed. Verify light150.bin before packaging.")
+        ndk = cxx.parents[5]
+        glslc = required_file("Vulkan shader compiler", ndk / "shader-tools/windows-x86_64/glslc.exe")
+        run(glslc, "--target-env=vulkan1.2", "-O", "-mfmt=c",
+            "hearth_query.comp", "-o", tmp / "hearth_query.inc")
+        print("Verified runtime assets and compiled the light query", flush=True)
         run(cxx, "--target=aarch64-linux-android29", "-std=c++17", "-static-libstdc++",
             "-fPIC", "-shared", "-O3", "-Wall", "-Wextra",
             "-Wno-missing-field-initializers", "-fvisibility=hidden", "-Wl,-z,defs",
             "-Wl,-z,max-page-size=16384", "-Wl,-soname,libstillfield.so",
             "-Wl,--build-id=sha1", "-Wl,--strip-all", "-DSTILLFIELD_FILMS=0",
-            "-I", include, "bridge.cpp", "xr.cpp", "scene.cpp", "fire_tiles.S",
+            *flags, "-I", include, "-I", tmp, "hearth_query.cpp", "bridge.cpp", "xr.cpp", "scene.cpp", "fire_tiles.S",
             "film.cpp", "-L", tmp, "-lopenxr_loader", "-landroid", "-llog",
-            "-lEGL", "-lGLESv3", "-ljnigraphics", "-lmediandk",
+            "-lvulkan", "-lEGL", "-lGLESv3", "-ljnigraphics", "-lmediandk",
             "-o", tmp / "libstillfield.so")
         run(build_tools / "aapt2.exe", "compile", "--dir", ROOT / "android/res",
             "-o", tmp / "res.zip")
@@ -177,6 +204,13 @@ def build() -> None:
             "--ks-pass", "pass:android", "--key-pass", "pass:android",
             "--ks-key-alias", "androiddebugkey", "--out", signed, aligned)
         run(build_tools / "apksigner.bat", "verify", "--verbose", signed)
+        with zipfile.ZipFile(signed) as package:
+            paths = set(package.namelist())
+            if any(name.lower().endswith((".mp4", ".webm", ".keystore", ".jks", ".pem"))
+                   for name in paths):
+                fail("Unexpected movie or private signing material in the public build.")
+            if not {"assets/surf154.pcm", "assets/engine.html", "lib/arm64-v8a/libstillfield.so"} <= paths:
+                fail("The public package is incomplete.")
         output = ROOT / "dist/Stillfield-Direct.apk"
         output.parent.mkdir(exist_ok=True)
         shutil.copyfile(signed, output)

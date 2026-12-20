@@ -1,0 +1,17 @@
+Stillfield Campfire 1.46
+Flame motion derived from Campfire 03 Loop – VDB by Ammar Khan, CGHEVEN
+https://cgheven.com/assets/campfire-03-loop-vdb
+https://cgheven.com/licensing
+
+The app combines a compressed scalar field derived from the flames grid
+of the EmberGen simulation with original live combustion, rising gas,
+microphone-driven airflow, stereo rendering and lighting. No video or
+original VDB files are included in the app. Do not redistribute the source
+asset or the packed data as a standalone asset.
+
+Lighting method inspired by Orion Reed, Reciprocal HRC
+https://github.com/OrionReed/radiance
+Holographic Radiance Cascades for 2D Global Illumination
+Rouli Freeman, Alexander Sannikov and Adrian Margel
+https://arxiv.org/abs/2505.02041
+The offline NumPy solver and headset code were written for Stillfield.

@@ -27,12 +27,16 @@ struct Picture {
   bool fireside = false;
   bool campTracker = false;
   bool resetFire = false;
+  float campFacing[2] = {0,1}; // shared horizontal direction from pit to head
+  bool seatUI = false;
+  XrPosef panelEye{}; // render and hit-test in the same seat-relative frame
   float fire[4] = {}; // gust, heat, ignition, light from completed sets
   float fuel[3] = {}; // combustion front, quiet, return
   float drawIn = 0, emberSoft = 0, rustle = 0;
   float air[8] = {}; // base XZ, middle XZ, tip XZ, middle and tip lift
   float impact[4] = {0,.42f,0,0}; // jet center, height, residual heat, coal position
   float quench = 0; // fraction of open flame stripped by sustained airflow
+  float coalFade=0,coalBeat=0;
   float skies = -1, introSeconds = 0, filmMix = 0;
   int sereneClip = -1;
   float filmAge = 0, filmLength = 0;

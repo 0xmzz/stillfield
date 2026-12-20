@@ -25,10 +25,11 @@
     // has settled. This prevents a flare in every short gap between breaths.
     let responseTime=.18;
     let envelope=0, rustle=0;
+    let fade=0, beatPhase=0, beatRate=0, beatGain=0;
     const beats=[];
     let heartTarget=0, lastBeat=-Infinity, lastBpmTrend=0;
     const empty = {fireWind:0,fireHeat:0,fireCatch:0,fireGrowth:0,fireBed:0,fireQuiet:0,fireReturn:0,
-      fireDraw:0,fireSoft:0,fireRustle:0};
+      fireDraw:0,fireSoft:0,fireRustle:0,fireFade:0,fireBeat:0};
     function update(elapsed, b={}, display={}, reading={}) {
       if(!enabled)return {...empty};
       const t=Number.isFinite(elapsed)?elapsed:(last??0);
@@ -136,18 +137,35 @@
       // The room darkens once and stays settled. A return lights a slow
       // front through the coals until detected release, with no deadline.
       const returning=valid && b.ever && b.returning===true;
+      // Quiet time is estimated from the last audible breath. Keep the
+      // ambient transition independent of the slower loss of open flame.
+      if(valid){
+        if(returning)fade=follow(fade,.46,.95);
+        else if(b.ever&&!b.active&&b.serene)
+          fade=Math.max(fade,clamp((b.quietSeconds-2)/73));
+        else if(b.active||!b.ever)fade=follow(fade,0,.24);
+      }
+      // Rate only. Standard BLE heart samples are not beat timestamps.
+      const liveRate=fresh&&heart.bpm>=30&&heart.bpm<=220&&b.ever;
+      if(liveRate){
+        beatRate=beatRate?follow(beatRate,heart.bpm,.8):heart.bpm;
+        beatPhase=(beatPhase+dt*beatRate/60)%1;
+        beatGain=follow(beatGain,1,.85);
+      }else beatRate=beatGain=0;
+      const beat=beatGain*Math.pow(.5-.5*Math.cos(beatPhase*2*Math.PI),3);
       const dim=valid && b.ever && !b.active?smooth((b.quietSeconds-1.6)/5.4):0;
-      dusk=follow(dusk,returning?.69:dim,returning?1.8:1.04);
+      if(valid)dusk=follow(dusk,returning?.69:dim,returning?1.8:1.04);
       glow=follow(glow,returning?1:0,returning?1.4:1.1);
       if(valid && Number.isFinite(b.round))lastRound=Math.max(lastRound,b.round);
       return {fireWind:clamp(wind),fireHeat:heat,fireCatch:clamp(caught),
         fireGrowth:clamp((lastRound-1)/3),fireBed:kindling,fireQuiet:clamp(dusk),fireReturn:clamp(glow),
-        fireDraw:clamp(draw),fireSoft:clamp(soft),fireRustle:clamp(rustle)};
+        fireDraw:clamp(draw),fireSoft:clamp(soft),fireRustle:clamp(rustle),fireFade:fade,fireBeat:beat};
     }
 
     function toggle(value) {
       enabled=value===true;
       if(!enabled){
+        fade=beatRate=beatGain=beatPhase=0;
         last=onset=null;envelope=0;wind=peak=dusk=glow=draw=soft=rustle=release=0;responseTime=.18;catchAge=Infinity;beats.length=0;lastBeat=-Infinity;lastBpmTrend=heartTarget=0;
       }
       return enabled;

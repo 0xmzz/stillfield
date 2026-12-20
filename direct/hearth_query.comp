@@ -1,0 +1,33 @@
+#version 460
+#extension GL_EXT_ray_query : require
+// Run once per source region. The bottom half covers four metres of soil.
+// The upper half uses exactly the vertex indices of the stereo hearth pass.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform accelerationStructureEXT scene;
+layout(binding=1, std430) writeonly buffer Mask { uint visible[]; };
+struct Probe { vec4 position; vec4 normal; };
+layout(binding=2, std430) readonly buffer Mesh { Probe probes[]; };
+layout(push_constant) uniform Source { vec4 src; vec4 spread[5]; };
+void main() {
+    uvec2 ij=gl_GlobalInvocationID.xy;
+    uint id=ij.x+256u*ij.y;
+    vec2 g=(vec2(ij)+.5)/64.-2.;
+    vec3 p=vec3(g.x,.005,g.y);
+    if(id>=65536u){
+        uint v=id-65536u;
+        if(v>=uint(src.w)){visible[id]=255u;return;}
+        p=probes[v].position.xyz+.0028*probes[v].normal.xyz;
+    }
+    uint full=0u;
+    for(int i=0;i<5;i++){
+        vec3 dir=src.xyz+spread[i].xyz-p;
+        float len=max(.004,length(dir));
+        rayQueryEXT ray;
+        rayQueryInitializeEXT(ray,scene,gl_RayFlagsOpaqueEXT|gl_RayFlagsTerminateOnFirstHitEXT,
+            255,p,.0015,dir/len,len-.001);
+        while(rayQueryProceedEXT(ray)){}
+        if(rayQueryGetIntersectionTypeEXT(ray,true)==gl_RayQueryCommittedIntersectionNoneEXT)
+            full+=51u;
+    }
+    visible[id]=full;
+}

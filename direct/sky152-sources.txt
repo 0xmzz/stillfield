@@ -1,0 +1,30 @@
+Stillfield Direct • The Milky Way and the cove
+
+Catalogue layer
+NASA's Scientific Visualization Studio, Deep Star Maps 2020, Ernie Wright.
+https://svs.gsfc.nasa.gov/4851/
+https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004800/a004851/starmap_2020_16k_gal.exr
+16384 x 8192 OpenEXR, Galactic coordinates. Projected onto an equal-area
+disc, tone mapped and filtered for a stereo display. This field is rotated
+for the scene. It is not a time- or location-specific sky. No endorsement
+by NASA or any contributor is implied.
+
+Photographic dust and glow
+ESO/S. Brunier, The Milky Way panorama (eso0932a), CC BY 4.0
+https://www.eso.org/public/images/eso0932a/
+https://cdn.eso.org/images/large/eso0932a.jpg
+https://creativecommons.org/licenses/by/4.0/
+The photographic layer is reprojected, filtered and colour graded.
+
+Treeline and distant rock
+Poly Haven, Lakeside Night, CC0
+https://polyhaven.com/a/lakeside_night
+https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/lakeside_night.jpg
+The panorama is aligned with the cove, graded and masked for sky visibility.
+The apparent depth of the banks is an estimate.
+
+Wave simulation
+Original spectral animation with crest convergence and advected white water.
+References include Jerry Tessendorf, Simulating Ocean Water, and Jonathan
+Dupuy and Eric Bruneton, Real-time Animation and Rendering of Ocean Whitecaps.
+https://liris.cnrs.fr/Documents/Liris-5812.pdf

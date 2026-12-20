@@ -1,0 +1,16 @@
+Stillfield Campfire, foreground assets
+
+Poly Haven, CC0 1.0, https://polyhaven.com/license
+Stone Fire Pit (2K glTF, albedo, ambient occlusion, roughness and normal maps)
+https://polyhaven.com/a/stone_fire_pit
+Forest ground, leaf litter, displacement and normals, Pine Bark and Rock 3
+https://polyhaven.com/a/forest_ground_04
+https://polyhaven.com/a/forest_floor
+https://polyhaven.com/a/forrest_ground_03
+https://polyhaven.com/a/pine_bark
+https://polyhaven.com/a/rock_3
+
+The model is rotated, fitted to the combustion bed and seated in soil.
+make_pit144.py generates its local area shadows, charcoal bed and fragments
+and packs the surface maps. pack_hearth.cjs packs the ground and bark detail.
+make_fire_tiles.py supplies auxiliary procedural char, wood and grit.

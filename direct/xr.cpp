@@ -161,6 +161,45 @@ bool pointsRayOnPlane(const XrVector3f &rawOrigin, const XrVector3f &rawTip, con
 bool hasExt(const std::vector<std::string> &ext, const char *n) {
   return std::find(ext.begin(), ext.end(), n) != ext.end();
 }
+// Permit the Quest compositor to vary shading only towards the edge of
+// the eye buffers under load. Keep the centre at full sampling density.
+// No eye tracking, system properties or changes to the boundary.
+struct PeripheralRate {
+  bool supported=false;
+  PFN_xrCreateFoveationProfileFB create=nullptr;
+  PFN_xrDestroyFoveationProfileFB destroy=nullptr;
+  PFN_xrUpdateSwapchainFB update=nullptr;
+  void extensions(const std::vector<std::string>& available,std::vector<const char*>& enabled){
+    const char* names[]={XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME,
+                         XR_FB_SWAPCHAIN_UPDATE_STATE_OPENGL_ES_EXTENSION_NAME,
+                         XR_FB_FOVEATION_EXTENSION_NAME,XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME};
+    for(auto name:names)if(!hasExt(available,name))return;
+    const auto glExt=reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if(!glExt||!std::strstr(glExt,"GL_QCOM_texture_foveated"))return;
+    for(auto name:names)enabled.push_back(name);
+    supported=true;
+  }
+  void load(XrInstance instance){
+    if(!supported)return;
+    xrGetInstanceProcAddr(instance,"xrCreateFoveationProfileFB",reinterpret_cast<PFN_xrVoidFunction*>(&create));
+    xrGetInstanceProcAddr(instance,"xrDestroyFoveationProfileFB",reinterpret_cast<PFN_xrVoidFunction*>(&destroy));
+    xrGetInstanceProcAddr(instance,"xrUpdateSwapchainFB",reinterpret_cast<PFN_xrVoidFunction*>(&update));
+    supported=create&&destroy&&update;
+  }
+  void apply(XrSession session,XrSwapchain chain)const{
+    XrFoveationLevelProfileCreateInfoFB level{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
+    level.level=XR_FOVEATION_LEVEL_MEDIUM_FB;
+    level.dynamic=XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_FB;
+    XrFoveationProfileCreateInfoFB info{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB,&level};
+    XrFoveationProfileFB profile=XR_NULL_HANDLE;
+    if(XR_FAILED(create(session,&info,&profile)))return;
+    XrSwapchainStateFoveationFB state{XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB};
+    state.profile=profile;
+    XrResult r=update(chain,reinterpret_cast<XrSwapchainStateBaseHeaderFB*>(&state));
+    destroy(profile);
+    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","Adaptive peripheral shading result %d",int(r));
+  }
+};
 } // namespace
 
 void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bool> &resumed) {
@@ -177,6 +216,9 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
   XrInstance instance = XR_NULL_HANDLE;
   XrSession session = XR_NULL_HANDLE;
   XrSpace appSpace = XR_NULL_HANDLE, viewSpace = XR_NULL_HANDLE;
+  XrSpace localFloor = XR_NULL_HANDLE;
+  bool floorExt = false;
+  PeripheralRate peripheral;
   XrSpace aimSpace[2]{XR_NULL_HANDLE, XR_NULL_HANDLE};
   Buttons input;
   std::vector<Chain> chains;
@@ -191,12 +233,19 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
   int filmPart = -1;
   float filmAt = -1;
   XrSessionState state = XR_SESSION_STATE_UNKNOWN;
-  XrPosef origin = identityPose();
+  XrPosef origin = identityPose(), hearthOrigin = identityPose();
+  bool hearthPlaced = false;
+  XrTime spaceChange = 0;
   AirColumn air;
   XrSystemGetInfo gi{XR_TYPE_SYSTEM_GET_INFO};
   gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
   XrSystemId system = XR_NULL_SYSTEM_ID;
   std::array<XrHandJointLocationEXT, XR_HAND_JOINT_COUNT_EXT> joints[2];
+  // Hand tracking can miss a frame while the user is raising a hand. Keep the
+  // last valid ray for a short grace period so the pointer does not blink out.
+  float handLastX[2]{99.f, 99.f}, handLastY[2]{99.f, 99.f};
+  XrTime handLastAt[2]{0, 0};
+  bool handLastValid[2]{false, false};
   GLuint fbo = 0;
 
   {
@@ -230,6 +279,10 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     }
     std::vector<const char *> enabled = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
                                          XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
+    peripheral.extensions(available,enabled);
+    floorExt = hasExt(available, XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
+    if (floorExt)
+      enabled.push_back(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
     handExt = hasExt(available, XR_EXT_HAND_TRACKING_EXTENSION_NAME);
     if (handExt)
       enabled.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
@@ -247,6 +300,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     ci.enabledExtensionNames = enabled.data();
     XR_CHECK(xrCreateInstance(&ci, &instance));
   }
+  peripheral.load(instance);
   XR_CHECK(xrGetSystem(instance, &gi, &system));
   {
     PFN_xrGetOpenGLESGraphicsRequirementsKHR req = nullptr;
@@ -268,9 +322,13 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     XrReferenceSpaceCreateInfo ri{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     ri.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     ri.poseInReferenceSpace = identityPose();
-    if (XR_FAILED(xrCreateReferenceSpace(session, &ri, &appSpace))) {
-      ri.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-      XR_CHECK(xrCreateReferenceSpace(session, &ri, &appSpace));
+    // LOCAL is the core seated space. Never request a room-scale STAGE.
+    XR_CHECK(xrCreateReferenceSpace(session, &ri, &appSpace));
+    // Optional height measurement only. Retain LOCAL for views and input.
+    if (floorExt) {
+      ri.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
+      if (XR_FAILED(xrCreateReferenceSpace(session, &ri, &localFloor)))
+        localFloor = XR_NULL_HANDLE;
     }
   }
   {
@@ -317,13 +375,21 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
       sc.arraySize = 1;
       sc.mipCount = 1;
       Chain c;
+      XrSwapchainCreateInfoFoveationFB ext{XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
+      ext.flags=XR_SWAPCHAIN_CREATE_FOVEATION_SCALED_BIN_BIT_FB;
+      if(peripheral.supported)sc.next=&ext;
       XrResult created=xrCreateSwapchain(session,&sc,&c.handle);
+      if(XR_FAILED(created)&&sc.next){
+        sc.next=nullptr;
+        created=xrCreateSwapchain(session,&sc,&c.handle);
+      }
       if(XR_FAILED(created) && (sc.width!=v.recommendedImageRectWidth || sc.height!=v.recommendedImageRectHeight)){
         sc.width=v.recommendedImageRectWidth;
         sc.height=v.recommendedImageRectHeight;
         created=xrCreateSwapchain(session,&sc,&c.handle);
       }
       XR_CHECK(created);
+      if(sc.next)peripheral.apply(session,c.handle);
       c.width = sc.width;
       c.height = sc.height;
       uint32_t m = 0;
@@ -333,7 +399,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
                                           reinterpret_cast<XrSwapchainImageBaseHeader *>(c.images.data())));
       chains.push_back(std::move(c));
     }
-    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","%s • %s • %dx%d per eye",
+    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","%s · %s · %dx%d per eye",
         gpu?gpu:"Unknown GPU",compact?"compact":"full",chains[0].width,chains[0].height);
     scene = startScene(srgb,compact);
     if (!scene) {
@@ -405,7 +471,8 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         }
     }
   }
-  event("ready", "");
+  __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","Seated LOCAL, hand trackers %d/%d, aim extension %d",!!hand[0],!!hand[1],int(handAimExt));
+  event("ready", "renderer");
   while (!quit.load()) {
     XrEventDataBuffer eb{XR_TYPE_EVENT_DATA_BUFFER};
     while (instance && xrPollEvent(instance, &eb) == XR_SUCCESS) {
@@ -436,8 +503,11 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           goto cleanup;
       } else if (eb.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
         goto cleanup;
-      else if (eb.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
-        centered = false;
+      else if (eb.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+        const auto *change = reinterpret_cast<const XrEventDataReferenceSpaceChangePending *>(&eb);
+        if (change->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+          spaceChange = change->changeTime;
+      }
       eb = {XR_TYPE_EVENT_DATA_BUFFER};
     }
     if ((!focused || !resumed.load()) && filmPart>=0) {
@@ -468,12 +538,50 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     constexpr auto validHead = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
     bool render = vn == 2 && (vs.viewStateFlags & validView) == validView &&
                   (head.locationFlags & validHead) == validHead;
+    Picture frame;
+    XrPosef viewOrigin = origin, panel = origin;
     if (render) {
+      if (spaceChange && fs.predictedDisplayTime >= spaceChange) {
+        spaceChange = 0;
+        centered = hearthPlaced = false;
+      }
       bool requested = wantRecenter();
+      if (!hearthPlaced || requested) {
+        // Keep gravity upright, including when the headset starts tilted.
+        // Transient system menus must never move a placed fire.
+        const auto ahead = rotateQ(head.pose.orientation, {0,0,-1});
+        const float a = .5f * std::atan2(-ahead.x,-ahead.z);
+        hearthOrigin = {{0,std::sin(a),0,std::cos(a)},head.pose.position};
+        XrSpaceLocation floor{XR_TYPE_SPACE_LOCATION};
+        if (localFloor && XR_SUCCEEDED(xrLocateSpace(localFloor,appSpace,fs.predictedDisplayTime,&floor)) &&
+            (floor.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
+          float height = head.pose.position.y - floor.pose.position.y;
+          if (height > .3f && height < 2.45f)
+            hearthOrigin.position.y = floor.pose.position.y + .77f;
+        }
+        hearthPlaced = true;
+      }
       if (!centered || requested) {
         origin = head.pose;
+        handLastValid[0]=handLastValid[1]=false;
+        for(int i=0;i<2;++i)input.armed[i]=input.held[i]=false;
         air.reset();
         centered = true;
+      }
+      frame = picture();
+      viewOrigin = panel = origin;
+      if (frame.camp && frame.skies < 0) {
+        frame.seatUI = true;
+        viewOrigin = hearthOrigin;
+        viewOrigin.position.y = std::min(viewOrigin.position.y,head.pose.position.y+.63f);
+        const auto h = relativePoint(head.pose.position,viewOrigin);
+        const float x=h.x, z=h.z+2.24f, r=std::hypot(x,z);
+        if (r > .025f) {
+          frame.campFacing[0]=x/r;
+          frame.campFacing[1]=z/r;
+        }
+        const float a=.5f*std::atan2(frame.campFacing[0],frame.campFacing[1]);
+        panel = {mulQ(viewOrigin.orientation,{0,std::sin(a),0,std::cos(a)}),head.pose.position};
       }
     }
     // Sample only Touch and hands for selection. Head pose is never a pointer.
@@ -490,6 +598,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         activePointer = 0;
       }
       bool pointerValid[2]{false, false};
+      bool handVisible[2]{false,false};
       float pointerX[2]{99, 99}, pointerY[2]{99, 99};
       for (int handIndex = 0; handIndex < 2; handIndex++) {
         int i = handIndex;
@@ -508,7 +617,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
           if (XR_SUCCEEDED(xrLocateSpace(aimSpace[i], appSpace, fs.predictedDisplayTime, &loc)) &&
               (loc.locationFlags & validHead) == validHead)
-            controllerPointer = rayOnPlane(loc.pose, origin, &controllerX, &controllerY);
+            controllerPointer = rayOnPlane(loc.pose, panel, &controllerX, &controllerY);
         }
         if (hand[handIndex] && locateHand) {
           joints[handIndex].fill({});
@@ -522,9 +631,14 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           jl.jointCount = XR_HAND_JOINT_COUNT_EXT;
           jl.jointLocations = joints[handIndex].data();
           if (XR_SUCCEEDED(locateHand(hand[handIndex], &ji, &jl)) && jl.isActive) {
+            if(handAimExt&&(handAim.status&XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB)){
+              handLastValid[i]=false;
+              if(input.fromHand[i])input.held[i]=false;
+              input.armed[i]=false;
+            }else{
             const bool aimValid = handAimExt &&
                                   (handAim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) != 0 &&
-                                  rayOnPlane(handAim.aimPose, origin, &handX, &handY);
+                                  rayOnPlane(handAim.aimPose, panel, &handX, &handY);
             if (aimValid) {
               handPointer = true;
               handDown = (handAim.status & XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB) != 0 ||
@@ -540,11 +654,36 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
                 const auto &a = thumb.pose.position;
                 const auto &b = index.pose.position;
                 float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-                handDown = dx * dx + dy * dy + dz * dz < .035f * .035f;
-                handPointer = pointsRayOnPlane(proximal.pose.position, b, origin, &handX, &handY);
+                float radius=input.held[i]?.038f:.026f;
+                handDown = dx * dx + dy * dy + dz * dz < radius * radius;
+                handPointer = pointsRayOnPlane(proximal.pose.position, b, panel, &handX, &handY);
               }
             }
+            if (handPointer && std::isfinite(handX) && std::isfinite(handY)) {
+              const float gap=float(fs.predictedDisplayTime-handLastAt[i])*1e-9f;
+              if(handLastValid[i]&&gap>0&&gap<.09f){
+                const float speed=std::hypot(handX-handLastX[i],handY-handLastY[i]);
+                const float a=1.f-std::exp(-gap*(speed>.17f?91.f:34.f));
+                handX=handLastX[i]+a*(handX-handLastX[i]);
+                handY=handLastY[i]+a*(handY-handLastY[i]);
+              }
+              handLastX[i] = handX;
+              handLastY[i] = handY;
+              handLastAt[i] = fs.predictedDisplayTime;
+              handLastValid[i] = true;
+            }
+            }
           }
+        }
+        // A ghost pointer may be drawn but must never become a release.
+        if (!handPointer && handLastValid[i] && fs.predictedDisplayTime >= handLastAt[i] &&
+            fs.predictedDisplayTime - handLastAt[i] < 180000000LL) {
+          pointerValid[i] = true;
+          pointerX[i] = handLastX[i];
+          pointerY[i] = handLastY[i];
+        } else if (handLastValid[i] && fs.predictedDisplayTime >= handLastAt[i] &&
+                   fs.predictedDisplayTime - handLastAt[i] >= 180000000LL) {
+          handLastValid[i] = false;
         }
         bool down = false, fromHand = false, tracked = false;
         float x = 99, y = 99;
@@ -579,9 +718,12 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           x = controllerX;
           y = controllerY;
         }
-        pointerValid[i] = tracked;
-        pointerX[i] = x;
-        pointerY[i] = y;
+        handVisible[i]=handPointer && !controllerDown;
+        if(tracked){
+          pointerValid[i] = true;
+          pointerX[i] = x;
+          pointerY[i] = y;
+        }
         if (activePointer >= 0 && activePointer != i && !input.held[i] && down) {
           // A second, already closed pinch must not click when the first opens.
           input.armed[i] = false;
@@ -634,12 +776,22 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
       // While pressed, keep the dot on the point that receives the event.
       if (activePointer>=0 && pointerValid[activePointer])
         aim(input.downX[activePointer],input.downY[activePointer]);
+      else if (handVisible[0]&&overHud(0)&&(!handVisible[1]||!overHud(1)||
+                (std::abs(pointerX[0]-1.77f)<=.52f&&std::abs(pointerY[0])<=.34f))) aim(pointerX[0],pointerY[0]);
       else if (overHud(1)) aim(pointerX[1],pointerY[1]);
       else if (overHud(0)) aim(pointerX[0],pointerY[0]);
-      else aim(99,99);
+      else {
+        // Show where a raised hand is aiming just beyond the menu. Input
+        // events always retain their unclipped coordinates.
+        int edge=-1;
+        for(int i=0;i<2;++i)if(handVisible[i]&&std::abs(pointerX[i])<4.8f&&std::abs(pointerY[i])<3.2f)edge=i;
+        if(edge<0)aim(99,99);
+        else aim(std::clamp(pointerX[edge],-2.65f,2.65f),std::clamp(pointerY[edge],-1.51f,1.51f));
+      }
     } else
       for (int i = 0; i < 2; i++) {
         input.held[i] = input.armed[i] = false;
+        handLastValid[i]=false;
         input.fromHand[i] = false;
       }
     if (!render || !focused)
@@ -650,18 +802,24 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
     fe.displayTime = fs.predictedDisplayTime;
     fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    Picture frame;
     if (!render || !focused) air.reset();
     if (render) {
-      frame = picture();
       if (focused && frame.camp && frame.skies<0) {
-        const auto local=relativePose(head.pose,origin);
+        // AirColumn works in the seat's tangent plane. Rotate its velocity
+        // samples back into the fixed hearth before advecting the gas.
+        const auto local=relativePose(head.pose,panel);
         const auto forward=rotateQ(local.orientation,{0,0,-1});
         const auto offset=rotateQ(local.orientation,{0,-.10f,-.044f});
+        const auto h=relativePoint(head.pose.position,viewOrigin);
+        const float r=std::hypot(h.x,h.z+2.24f);
         frame.resetFire=air.last<0;
         air.step(frame.time,frame.fire[0],forward.x,forward.y,forward.z,frame.air,
-                 local.position.x+offset.x,local.position.y+offset.y,
-                 local.position.z+offset.z,frame.impact);
+                 offset.x,h.y+offset.y,r-2.24f+offset.z,frame.impact);
+        for (int j=0;j<6;j+=2) {
+          const float x=frame.air[j],z=frame.air[j+1];
+          frame.air[j]=x*frame.campFacing[1]+z*frame.campFacing[0];
+          frame.air[j+1]=z*frame.campFacing[1]-x*frame.campFacing[0];
+        }
         frame.quench=air.quench;
       } else air.reset();
       // Latch the same clip, playback time and frame for the two eyes.
@@ -706,7 +864,8 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           goto cleanup;
         }
         glViewport(0, 0, c.width, c.height);
-        drawScene(frame, relativePose(views[i].pose, origin), views[i].fov, c.width, c.height);
+        if(frame.seatUI)frame.panelEye=relativePose(views[i].pose,panel);
+        drawScene(frame, relativePose(views[i].pose, viewOrigin), views[i].fov, c.width, c.height);
         glFlush();
         XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         XR_CHECK(xrReleaseSwapchainImage(c.handle, &rel));
@@ -747,6 +906,8 @@ cleanup:
       destroyHand(h);
   if (viewSpace)
     xrDestroySpace(viewSpace);
+  if (localFloor)
+    xrDestroySpace(localFloor);
   if (appSpace)
     xrDestroySpace(appSpace);
   if (fbo)

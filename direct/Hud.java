@@ -1,6 +1,7 @@
 package dev.stillfield.direct;
 
 import android.graphics.*;
+import android.os.SystemClock;
 import java.util.Arrays;
 import org.json.*;
 
@@ -88,7 +89,7 @@ final class Hud {
         if(!begin("w"+headline+detail+band+status+listening+paceKey()+correctionKey()))return false;
         shadow(101,123);
         text("Stillfield Direct",CX,84,78,1080,CREAM,true);
-        text(listening?"Mic on   ·   1.39.1":"Mic off   ·   1.39.1",CX,164,34,1000,MIST,false);
+        text(listening?"Mic on   ·   1.55.0":"Mic off   ·   1.55.0",CX,164,34,1000,MIST,false);
         action(CX-ACTION_X,band,status,true);
         rect(CX-ACTION_W,ACTION_Y-ACTION_H,CX+ACTION_W,ACTION_Y+ACTION_H,42,0xf24b281e);
         text("Campfire",CX,ACTION_Y-23,47,384,CREAM,true);
@@ -100,7 +101,7 @@ final class Hud {
         else text(headline,CX,690,54,1430,CREAM,false);
         if(listening)drawCorrections();
         text(detail,CX,757,39,1440,WHITE,false);
-        text("During a session, point at Tools and hold a pinch or trigger",CX,827,35,1420,MIST,false);
+        text("In Campfire, point at Tools and pinch or press the trigger",CX,827,35,1420,MIST,false);
         return true;
     }
     boolean checkIntro(boolean ready){
@@ -186,12 +187,13 @@ final class Hud {
         text(label,x,y-15,39,half*2-24,fg,false);
         text(hit&&!correctionNote.isEmpty()?correctionNote:(hit?"Aligned":"Pinch at start"),x,y+23,28,half*2-24,hit?CREAM:MIST,false);
     }
-    private void drawPace(boolean numbers){
+    private void drawPace(boolean numbers){drawPace(numbers,false);}
+    private void drawPace(boolean numbers,boolean camp){
         if(handles){
             int x=CX+ACTION_X;
-            rect(x-110,387,x+110,499,38,0x990c2634);
+            rect(x-(camp?144:110),camp?354:387,x+(camp?144:110),camp?542:499,38,camp?0xe42c211a:0x990c2634);
             text(checking?"Cancel":"Tools",x,424,38,192,MIST,false);
-            text("Hold",x,467,29,176,WHITE,false);
+            text(camp?"Pinch":"Hold",x,camp?484:467,camp?34:29,176,WHITE,false);
         }
         if(numbers)drawGuide();
     }
@@ -213,14 +215,16 @@ final class Hud {
     private int points;
     private String difference="";
     private boolean fresh;
-    void clearTrace(){points=0;fresh=false;difference="";}
+    private long receivedAt;
+    private final PhaseTrend trend=new PhaseTrend();
+    void clearTrace(){trend.clear();points=0;fresh=false;difference="";}
     void sample(JSONObject pulse){
         // Hide the previous reading while a new phase awaits its first sample.
         // Keep the trace across that handoff, and break it on a real gap below.
         if(pulse==null){fresh=false;return;}
         long stamp=pulse.optLong("at",-1);
         if(stamp<0 || (points>0&&stamp<=at[points-1]))return;
-        if(points>0&&stamp-at[points-1]>=5000)clearTrace();
+        if(points>0&&stamp-at[points-1]>=5000){points=0;fresh=false;difference="";}
         int skip=points==at.length?1:0;
         while(skip<points&&stamp-at[skip]>45000)skip++;
         if(skip>0){
@@ -242,7 +246,7 @@ final class Hud {
         phaseCount[points]=pulse.optInt("count");
         sessionMin[points]=pulse.optInt("sessionMin");sessionMax[points]=pulse.optInt("sessionMax");
         sessionCount[points]=pulse.optInt("sessionCount");
-        points++;fresh=true;
+        points++;fresh=true;receivedAt=SystemClock.elapsedRealtime();
         difference=pulse.isNull("delta")?"":signed(pulse.optInt("delta"))+" from start";
     }
     private String signed(int value){return value>0?"+"+value:String.valueOf(value);}
@@ -300,13 +304,17 @@ final class Hud {
     boolean campfireLive(String heart,int round,int count,String stage,float seconds,boolean visible){
         int last=points-1;
         boolean connected=heart!=null&&!heart.isEmpty();
-        boolean live=connected&&fresh&&last>=0&&beats[last]>0;
+        // at[] is on the JS performance clock. Only compare Android receipt
+        // time with elapsedRealtime, never mix the two time origins.
+        boolean stale=last>=0&&SystemClock.elapsedRealtime()-receivedAt>=5000;
+        boolean live=connected&&fresh&&last>=0&&!stale&&beats[last]>0;
+        String movement=trend.read(round,stage,live?at[last]:-1,live?beats[last]:0);
         String key="hearth-"+handles+(visible?"-"+round+"-"+count+"-"+stage+"-"+
-            (int)seconds+"-"+connected+"-"+(live?at[last]:-1):"");
+            (int)seconds+"-"+connected+"-"+stale+"-"+(live?at[last]:-1):"");
         if(!begin(key))return false;
         // The small upper quad is the only layer at rest. The full texture
         // is also used when the hand comes close to the right-side button.
-        drawPace(false);
+        drawPace(false,true);
         if(!visible)return true;
         int sand=0xffe6c6ab, ivory=0xfffff2de, rule=0x44f0d7b8;
         rect(144,17,1392,169,38,0xc71b1717);
@@ -326,24 +334,26 @@ final class Hud {
         text(label,744,57,28,258,accent,false);
         text(formatTimer(seconds),744,117,54,266,ivory,false);
         if(!live){
-            text("WHOOP",1140,57,28,360,sand,false);
-            text(connected?"Waiting for pulse":"Off",1140,114,37,406,0xffd0c7c0,false);
+            text("HEART RATE",1140,57,28,360,sand,false);
+            text(!connected?"Off":stale?"Signal stale":"Waiting for pulse",
+                1140,114,34,406,0xffd0c7c0,false);
             return true;
         }
         text("BPM",1006,57,28,146,sand,false);
         text(String.valueOf(beats[last]),1006,117,54,180,ivory,false);
         int lo=beats[last]-6,hi=beats[last]+6;
         for(int i=0;i<points;i++){lo=Math.min(lo,beats[i]);hi=Math.max(hi,beats[i]);}
-        text(range(sessionMin[last],sessionMax[last],sessionCount[last]),1230,57,28,247,ivory,false);
+        text(movement.isEmpty()?"LIVE":movement,1230,47,24,272,ivory,false);
         float px=0,py=0;
         for(int i=0;i<points;i++){
             float x=1340-(at[last]-at[i])*220f/45000f;
-            float y=139-54f*(beats[i]-lo)/(hi-lo);
+            float y=119-47f*(beats[i]-lo)/(hi-lo);
             int tint=PHASE_COLORS[phase[i]];
             if(i>0&&at[i]-at[i-1]<5000)line(px,py,x,y,5,tint);
             if(i==last)dot(x,y,7,tint);
             px=x;py=y;
         }
+        text("Session  "+range(sessionMin[last],sessionMax[last],sessionCount[last]),1230,143,23,260,MIST,false);
         return true;
     }
     private String formatTimer(float seconds){

@@ -1,4 +1,14 @@
 #include "bridge.h"
+#include "hearth_query.h"
+#include "hearth_basis.h"
+#include <ctime>
+#include <cstring>
+#include "combustion.h"
+#include "shore_break.h"
+#include "offshore155.h"
+#include "wood_motion.h"
+#include "fracture_mesh.h"
+#include "gust_cinders.h"
 #include <GLES3/gl31.h>
 #include <android/log.h>
 #include <algorithm>
@@ -12,6 +22,7 @@
 #include <string>
 extern "C" const unsigned char stillfield_fire_tiles[];
 extern "C" const unsigned char stillfield_hearth[];
+extern "C" const unsigned char stillfield_sky152[],stillfield_cove152[];
 
 namespace still {
 namespace {
@@ -190,8 +201,9 @@ GLuint shader(GLenum type, const char *src) {
 // Transparent geometry is submitted in painter order. Use the same
 // projection as the backdrop, including the asymmetric field of each eye.
 struct WorldLayer {
+  GLint coalState=-1;
   GLuint id = 0;
-  GLint fire=-1,fuel=-1,air=-1,gatherSoft=-1,rustle=-1,impact=-1,quench=-1;
+  GLint facing=-1,fire=-1,fuel=-1,air=-1,gatherSoft=-1,rustle=-1,impact=-1,quench=-1;
   Motion motion;
   GLint eyeQuat,eyePos,bounds,seconds,opening,flow,pulse,weight,worlds,night,srgb,fill,still,cursor,drawGauge,filmMix;
   void create(const char *vs,const char *fs) {
@@ -227,9 +239,16 @@ struct WorldLayer {
     glUniform1i(find("surfaceTex"),4);
     glUniform1i(find("cloud"),5);
     glUniform1i(find("hearth"),6);
+    glUniform1i(find("deepSky"),7);
+    glUniform1i(find("rayField"),13);
+    glUniform1i(find("emberField"),14);
+    glUniform1i(find("soilMap"),11);glUniform1i(find("soilRelief"),12);
+    glUniform1i(find("pitColor"),8);glUniform1i(find("pitDepth"),9);
     rustle=find("rustle");
+    facing=find("bankAngle");
     impact=find("impact");
     quench=find("quench");
+    coalState=find("coalState");
     air=find("air[0]");gatherSoft=find("gatherSoft");
     fire=find("fire");
     fuel=find("fuel");
@@ -246,8 +265,10 @@ struct WorldLayer {
     glUniform4fv(fire,1,s.fire);
     glUniform3fv(fuel,1,s.fuel);
     if(air>=0)glUniform4fv(air,2,s.air);
+    if(facing>=0)glUniform2fv(facing,1,s.campFacing);
     if(impact>=0)glUniform4fv(impact,1,s.impact);
     if(quench>=0)glUniform1f(quench,s.quench);
+    if(coalState>=0)glUniform2f(coalState,s.coalFade,s.coalBeat);
     if(gatherSoft>=0)glUniform2f(gatherSoft,s.drawIn,s.emberSoft);
     if(rustle>=0)glUniform1f(rustle,s.rustle);
     glUniform4f(eyeQuat,e.orientation.x,e.orientation.y,e.orientation.z,e.orientation.w);
@@ -266,12 +287,15 @@ struct WorldLayer {
 };
 struct WorldLayers {
   WorldLayer air,lotus,cinema,readout;
+  bool attempted=false;
   bool ready()const{return air.id&&lotus.id&&readout.id;}
   void create(){
+    if(attempted)return;
+    attempted=true;
     air.create(AIR_VS,AIR_FS);
     lotus.create(LOTUS_VS,LOTUS_FS);
     cinema.create(VS,SERENE_FS);
-    readout.create(VS,READOUT_FS);
+    if(!readout.id)readout.create(VS,READOUT_FS);
     if(ready())__android_log_print(ANDROID_LOG_INFO,TAG,"Breathing worlds ready");
   }
   void draw(const Picture &s,const XrPosef &eye,const XrFovf &f){
@@ -304,13 +328,47 @@ struct WorldLayers {
       glDrawArrays(GL_TRIANGLES,0,3);
     }
   }
-  void clear(){air.clear();lotus.clear();cinema.clear();readout.clear();}
+  void clear(){attempted=false;air.clear();lotus.clear();cinema.clear();readout.clear();}
 } layers;
+#include "split_flame.h"
+#include "shore.h"
 #include "fire_volume.h"
+#include "hearth_light.h"
+#include "ember_light.h"
+extern "C" const unsigned char stillfield_weather151[],stillfield_offshore155[];
+#include "swell.h"
+// Compressed, prefiltered texture levels are supplied directly by the
+// asset compiler. No full-size RGBA decode or mip generation on launch.
+static GLuint skyLookup(const unsigned char *data,int w,int h,int levels,bool wrap){
+  constexpr GLenum ASTC4=0x93B0;
+  GLuint id=0;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);
+  glTexStorage2D(GL_TEXTURE_2D,levels,ASTC4,w,h);
+  for(int m=0;m<levels;m++,w>>=1,h>>=1){
+    const int size=w*h;
+    glCompressedTexSubImage2D(GL_TEXTURE_2D,m,0,0,w,h,ASTC4,size,data);
+    data+=size;
+  }
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,levels-1);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,wrap?GL_REPEAT:GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+  return id;
+}
 struct FireScene {
+  Swell sea;
+  GLuint catalog=0;
+  GLint seaReady=-1,footprint=-1,wetLoc=-1;
+  Shore shore;
+  SplitFlame split;
+  HearthLight light;
+  EmberLight bounce;
+  GLint sparkClock=-1,sparkPos=-1,sparkTrail=-1,sparkRect=-1,sparkDepth=-1;
+  GLint scanned=-1,expandHud=-1,sources=-1,pitRect=-1;
   FireVolume volume;
   WorldLayer pit,sparks,tracker;
-  GLuint grain=0,tiles=0,hearth=0;
+  GLuint grain=0,tiles=0,hearth=0,stars=0,weather=0;
+  GLint front=-1,squallLoc=-1;
   void create(bool compact){
     std::string fragment(CAMP_FS);
     if(compact)fragment.insert(fragment.find('\n')+1,"#define CAMP_LOW\n");
@@ -323,7 +381,35 @@ struct FireScene {
     if(!pit.id)pit.create(VS,fragment.c_str());
     sparks.create(SPARK_VS,SPARK_FS);
     tracker.create(TRACK_VS,TRACK_FS);
+    if(tracker.id)expandHud=glGetUniformLocation(tracker.id,"expanded");
     if(!pit.id)return;
+    shore.create();
+    split.create(pit.id,shore.pass.id);
+    if(shore.count)light.create(shore.pass.id,pit.id);
+    if(shore.count)bounce.create(pit.id,shore.pass.id);
+    if(sparks.id){
+      sparkClock=glGetUniformLocation(sparks.id,"sparkClock");
+      sparkPos=glGetUniformLocation(sparks.id,"cinder[0]");
+      sparkTrail=glGetUniformLocation(sparks.id,"trail[0]");
+      sparkRect=glGetUniformLocation(sparks.id,"pitRect");
+      sparkDepth=glGetUniformLocation(sparks.id,"scanned");
+    }
+    scanned=glGetUniformLocation(pit.id,"scanned");
+    pitRect=glGetUniformLocation(pit.id,"pitRect");
+    sources=glGetUniformLocation(pit.id,"burnSources");
+    glUseProgram(pit.id);
+    glUniform1i(glGetUniformLocation(pit.id,"weatherMap"),2);
+    front=glGetUniformLocation(pit.id,"weatherMotion");
+    squallLoc=glGetUniformLocation(pit.id,"squall");
+    glGenTextures(1,&weather);
+    // Keep both weather fields on the same sampler within the 16-unit limit.
+    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,weather);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY,11,GL_RGBA8,1024,1024,2);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,0,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_weather151);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,1,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_offshore155);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     std::vector<uint8_t> volume(64*64*64*4);
     uint32_t seed=93217;
     for(auto &v:volume){seed=seed*1664525u+1013904223u;v=seed>>24;}
@@ -346,41 +432,95 @@ struct FireScene {
     glTexStorage3D(GL_TEXTURE_2D_ARRAY,11,GL_RGBA8,1024,1024,3);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,0,1024,1024,3,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_hearth);
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glActiveTexture(GL_TEXTURE7);
+    stars=skyLookup(stillfield_cove152,8192,2048,7,true);
     glActiveTexture(GL_TEXTURE0);
+    catalog=skyLookup(stillfield_sky152,8192,8192,6,false);
+    GLenum status=glGetError();
+    __android_log_print(status?ANDROID_LOG_ERROR:ANDROID_LOG_INFO,TAG,
+                        "16K catalogue, offshore storm and night cove upload GL %x",status);
+    glUseProgram(pit.id);
+    glUniform1i(glGetUniformLocation(pit.id,"seaFrame"),1);
+    wetLoc=glGetUniformLocation(pit.id,"swash");
+    seaReady=glGetUniformLocation(pit.id,"swellReady");
+    footprint=glGetUniformLocation(pit.id,"skyFootprint");
+    sea.create(compact);
   }
-  void draw(const Picture &s,const XrPosef &eye,const XrFovf &f){
+  void draw(const Picture &s,const XrPosef &eye,const XrFovf &f,int w,int h){
+    glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,stars);
     glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,hearth);
     glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D_ARRAY,tiles);
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,grain);
-    volume.advance(s);
+    shore.advance(s);
+    volume.advance(s,shore);
+    split.advance(s,shore.wood);
+    light.advance(s,shore.thermal());
+    light.follow(split,shore.enabled && shore.count>0 && scanned>=0);
+    if(shore.enabled)bounce.advance(s,shore.wood);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,lakeTex);
-    pit.set(s,eye,f);glDrawArrays(GL_TRIANGLES,0,3);
+    bool use=shore.enabled && shore.count>0 && scanned>=0;
+    if(use){
+      glUseProgram(shore.pass.id);light.send(light.surface);
+      split.surfaces(true);
+      bounce.send(bounce.rockGain);shore.draw(s,eye,f,w,h);
+    }
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,use?catalog:lakeTex);
+    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,weather);
+    // Slow weather independent of breathing. Do not reward longer pauses
+    // with stronger effects. The wave phase never resets between sets.
+    float t=std::max(0.f,s.liveSeconds);
+    float gust=.5f-.5f*std::cos(.0251f*t+.46f*std::sin(.017f*t));
+    float rough=.40f+.60f*gust*gust;
+    const OffshoreCell cell(t);
+    const ShoreBreak incoming=ShoreBreak::at(light.clock);
+    if(use&&sea.count)sea.draw(s,eye,f,w,h,rough,incoming,cell);
+    pit.set(s,eye,f);light.send(light.ground);bounce.send(bounce.pitGain);
+    glUniform4fv(squallLoc,1,cell.state);
+    glUniform4fv(pitRect,1,shore.rect);
+    glUniform1i(seaReady,use&&sea.count);glUniform4fv(wetLoc,1,incoming.wash);
+    float rad=(std::tan(f.angleRight)-std::tan(f.angleLeft))/float(w);
+    glUniform1f(footprint,std::clamp(std::log2(2824.f*rad)-.59f,.27f,2.4f));
+    glUniform4f(front,rough,.00148f*t,.00051f*t,.5f+.5f*std::sin(.071f*t));
+    split.draw(use);
+    glUniform1i(scanned,use);glUniform4fv(sources,1,shore.thermal());glDrawArrays(GL_TRIANGLES,0,3);
     glEnable(GL_BLEND);
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,hudTex);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,lakeTex);
     if(sparks.id){
       glBlendFunc(GL_ONE,GL_ONE);
-      sparks.set(s,eye,f);glDrawArrays(GL_TRIANGLES,0,128*6);
+      sparks.set(s,eye,f);glUniform1f(sparkClock,light.clock);
+      glUniform1i(sparkDepth,use);glUniform4fv(sparkRect,1,shore.rect);
+      glUniform4fv(sparkPos,48,shore.cinders.position[0]);
+      glUniform4fv(sparkTrail,48,shore.cinders.trail[0]);
+      glDrawArrays(GL_TRIANGLES,0,128*6);
     }
-    // The hand target fades away completely at rest. A hand approaching the
-    // right-side Tools area brings it back. Never hide a menu or warning.
-    bool nearTools=std::abs(s.cursorX-1.77f)<1.02f&&std::abs(s.cursorY)<.86f;
-    const bool full=!s.fireside||nearTools||s.liveSeconds<4.f;
-    if(s.hud&&s.campTracker&&!full&&tracker.id){
+    // Reveal the target on first acquisition, including with tracker hidden.
+    bool pointing=std::abs(s.cursorX)<=2.75f&&std::abs(s.cursorY)<=1.605f;
+    const bool full=!s.fireside||pointing||s.liveSeconds<4.f;
+    if(s.hud&&s.fireside&&tracker.id&&(s.campTracker||full)){
       glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
-      tracker.set(s,eye,f);glDrawArrays(GL_TRIANGLES,0,6);
+      tracker.set(s,s.seatUI?s.panelEye:eye,f);
+      glUniform1i(expandHud,full?1:0);
+      glDrawArrays(GL_TRIANGLES,0,6);
     }else if(s.hud&&layers.readout.id&&(full||s.campTracker)){
       glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
-      Picture overlay=s;
-      if(s.fireside&&!nearTools)overlay.cursorX=99.f;
-      layers.readout.set(overlay,eye,f);glDrawArrays(GL_TRIANGLES,0,3);
+      layers.readout.set(s,s.seatUI?s.panelEye:eye,f);glDrawArrays(GL_TRIANGLES,0,3);
     }
     glDisable(GL_BLEND);
   }
   void clear(){
+    light.clear();
+    bounce.clear();
     pit.clear();sparks.clear();tracker.clear();volume.clear();
+    split.clear();
+    sea.clear();glDeleteTextures(1,&catalog);catalog=0;
+    shore.clear();
     if(grain)glDeleteTextures(1,&grain);
     if(tiles)glDeleteTextures(1,&tiles);
     if(hearth)glDeleteTextures(1,&hearth);
-    grain=tiles=hearth=0;
+    if(stars)glDeleteTextures(1,&stars);
+    if(weather)glDeleteTextures(1,&weather);
+    grain=tiles=hearth=stars=weather=0;front=squallLoc=-1;
   }
 } fireScene;
 struct SkyShader {
@@ -549,8 +689,8 @@ bool startScene(bool srgb,bool compact) {
   upx = glGetUniformLocation(prog, "eyePos");
   uDrop = glGetUniformLocation(prog, "drop");
   uSrgb = glGetUniformLocation(prog, "srgb");
-  skies.create();
-  layers.create();
+  // Campfire needs only the shared UI layer. Pay for other worlds on use.
+  layers.readout.create(VS,READOUT_FS);
   fireScene.create(compact);
   ready = true;
   __android_log_print(ANDROID_LOG_INFO, TAG, "scene ready with lake and HUD textures");
@@ -569,12 +709,17 @@ void drawScene(const Picture &s, const XrPosef &eye, const XrFovf &f, int w, int
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, hudTex);
   if(uploadHud())glGenerateMipmap(GL_TEXTURE_2D);
+  if(!s.camp&&(s.skies>=0||s.film||(s.liveSeconds>=0&&s.worlds[0]+s.worlds[1]+s.worlds[2]>.0001f))&&!layers.attempted){
+    skies.create();layers.create();
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,lakeTex);
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,hudTex);
+  }
   if (s.skies >= 0 && skies.id) {
     skies.draw(s, eye, f);
     return;
   }
   if(s.camp && campSceneReady()){
-    fireScene.draw(s,eye,f);
+    fireScene.draw(s,eye,f,w,h);
     return;
   }
   if (s.liveSeconds>=0 && skies.id && layers.ready() && s.worlds[0]+s.worlds[1]+s.worlds[2]>.0001f) {

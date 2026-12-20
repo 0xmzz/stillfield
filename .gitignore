@@ -41,3 +41,7 @@ direct/films/
 direct/flow/
 direct/serene.pcm
 direct/return.pcm
+
+# Optional locally prepared motion and plume data are used inside the APK only.
+direct/camp-motion.bin
+direct/plume148.bin

@@ -127,6 +127,7 @@ Picture picture() {
     for(float &v:p.fire)v=0;
     for(float &v:p.fuel)v=0;
     p.drawIn=p.emberSoft=p.rustle=0;
+    p.coalFade=p.coalBeat=0;
   }
   hudPending = true;
   float dt = std::clamp(p.time - lastFrame, 0.f, .1f);
@@ -155,6 +156,8 @@ Picture picture() {
   p.drawIn=p.camp?follow(smooth.drawIn,p.drawIn,32.f):0.f;
   p.emberSoft=p.camp?follow(smooth.emberSoft,p.emberSoft,6.f):0.f;
   p.rustle=p.camp?follow(smooth.rustle,p.rustle,48.f):0.f;
+  p.coalFade=p.camp?follow(smooth.coalFade,p.coalFade,14.f):0.f;
+  p.coalBeat=p.camp?follow(smooth.coalBeat,p.coalBeat,35.f):0.f;
   // Integrate speed once per stereo pair. Only drifting details see this
   // clock. A tempo change can't jump the horizon, timeline or film.
   const float speed=.20f+p.energy*(.58f+2.42f*p.rate)+.44f*p.depth+.38f*p.bloom;
@@ -249,7 +252,8 @@ METHOD(void, worldXR)(JNIEnv *, jobject, jint mode) {
 METHOD(jfloat, responseXR)(JNIEnv *env, jobject, jfloat open, jfloat flow, jfloat pulse,
                           jfloat energy, jfloat rate, jfloat depth, jfloat bloom,
                           jfloat wind, jfloat heat, jfloat ignition, jfloat growth,
-                          jfloat bed, jfloat dusk, jfloat glow,jfloat drawIn,jfloat soft,jfloat rustle,jlongArray trace) {
+                          jfloat bed, jfloat dusk, jfloat glow,jfloat drawIn,jfloat soft,jfloat rustle,
+                          jfloat fade,jfloat beat,jlongArray trace) {
   std::lock_guard<std::mutex> guard(visualLock);
   latestSignal=Clock::now();
   state.opening=value(open);
@@ -264,6 +268,7 @@ METHOD(jfloat, responseXR)(JNIEnv *env, jobject, jfloat open, jfloat flow, jfloa
   state.fuel[0]=value(bed);state.fuel[1]=value(dusk);state.fuel[2]=value(glow);
   state.drawIn=value(drawIn);state.emberSoft=value(soft);
   state.rustle=value(rustle);
+  state.coalFade=value(fade);state.coalBeat=value(beat);
   if(trace && watching){
     const jlong entry[]={micros(),submitted[0],submitted[1],submitted[2],submitted[3],submitted[4],submitted[5],submitted[6]};
     env->SetLongArrayRegion(trace,0,8,entry);

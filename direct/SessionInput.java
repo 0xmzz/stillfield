@@ -15,6 +15,9 @@ final class SessionInput {
         return "hold".equals(action)&&atTools(x,y);
     }
 
+    static boolean campTools(String action,float x,float y){
+        return ("pinch".equals(action)||"tap".equals(action)||"hold".equals(action))&&atTools(x,y);
+    }
     // Sample on press, before the time spent pinching can shift the tempo.
     static int correction(float x,float y){
         float px=x*1536f/5.5f, py=896f*.5f-y*1536f/5.5f;
