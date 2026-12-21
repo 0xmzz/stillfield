@@ -98,6 +98,7 @@ struct Buttons {
   bool held[2]{false, false};
   XrTime downAt[2]{0, 0};
   bool holdSent[2]{false, false};
+  bool toolPressReady[2]{false, false};
   float downX[2]{99, 99}, downY[2]{99, 99};
 };
 
@@ -613,6 +614,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         handLastValid[0]=handLastValid[1]=false;
         for(int i=0;i<2;++i){
           input.armed[i]=input.held[i]=false;
+          input.toolPressReady[i]=false;
           input.openHand[i]=input.openTrigger[i]=false;
         }
         air.reset();
@@ -645,6 +647,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
       if (input.held[0] && input.held[1]) {
         input.held[1] = false;
         input.armed[1] = false;
+        input.toolPressReady[1] = false;
         activePointer = 0;
       }
       const double now=double(fs.predictedDisplayTime)*1.e-9;
@@ -691,6 +694,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
               cursor.forget(i,true);
               if(input.fromHand[i]){
                 input.held[i]=false;
+                input.toolPressReady[i]=false;
                 if(activePointer==i)activePointer=-1;
               }
               input.armed[i]=false;
@@ -799,6 +803,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         if (!tracked) {
           input.armed[i] = input.held[i] = false;
           input.fromHand[i] = false;
+          input.toolPressReady[i] = false;
           if (activePointer == i)
             activePointer = -1;
           continue;
@@ -812,6 +817,8 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           input.held[handIndex] = true;
           input.fromHand[handIndex] = fromHand;
           input.holdSent[handIndex] = false;
+          input.toolPressReady[handIndex] = !frame.fireside ||
+              cursor.toolsReady(now,i,fromHand,x,y);
           input.downAt[handIndex] = fs.predictedDisplayTime;
           input.downX[handIndex] = x;
           input.downY[handIndex] = y;
@@ -823,15 +830,20 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
             fs.predictedDisplayTime - input.downAt[handIndex] >= 800000000LL) {
           input.holdSent[handIndex] = true;
           aim(input.downX[handIndex], input.downY[handIndex]);
-          event("hold", handIndex ? "right" : "left");
+          if(input.toolPressReady[handIndex] && !frame.fireside)
+            event("hold", handIndex ? "right" : "left");
         }
         if (!down && input.held[handIndex]) {
-          if (!input.holdSent[i] && fs.predictedDisplayTime - input.downAt[i] >= 45000000LL) {
+          const bool readyNow=!frame.fireside ||
+              cursor.toolsReady(now,i,input.fromHand[i],x,y);
+          if (!input.holdSent[i] && input.toolPressReady[i] && readyNow &&
+              fs.predictedDisplayTime - input.downAt[i] >= 45000000LL) {
             aim(input.downX[i], input.downY[i]);
             event(input.fromHand[i] ? "pinch" : "tap", handIndex ? "right" : "left");
           }
           input.held[handIndex] = false;
           input.fromHand[handIndex] = false;
+          input.toolPressReady[handIndex] = false;
           if (activePointer == handIndex)
             activePointer = -1;
         }
@@ -844,11 +856,13 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
                                    owner>=0?input.downY[activePointer]:99.f);
       if(frame.cursorEnabled){
         frame.cursorX=dot.x;frame.cursorY=dot.y;frame.cursorAlpha=dot.opacity;
+        frame.cursorToolsReady=frame.fireside&&dot.toolsReady;
       }
     } else {
       cursor.reset();
       for (int i = 0; i < 2; i++) {
         input.held[i] = input.armed[i] = false;
+        input.toolPressReady[i] = false;
         input.openHand[i]=input.openTrigger[i]=false;
         handLastValid[i]=false;
         input.fromHand[i] = false;

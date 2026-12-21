@@ -50,6 +50,7 @@ struct Picture {
   bool hud = true, gauge = false;
   bool cursorEnabled = false;
   float cursorX = 99, cursorY = 99, cursorAlpha = 0;
+  bool cursorToolsReady = false;
 };
 Picture picture();
 bool campSceneReady();

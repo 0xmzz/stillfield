@@ -1,5 +1,14 @@
 # Stillfield
 
+Stillfield is free. Anyone can use, modify and share the original code under the [MIT license](LICENSE). Keep the license notice with copies. [Third-party assets](ASSETS.md) and the Meta Platform SDK have separate terms.
+
+**What's available**
+The source on this branch is **1.67**. The download below is the older **Stillfield Direct 1.64** for adult testers. It predates the guide and profile checks. The free Meta Early Access listing is still in draft.
+
+**In 1.67**, short captions below the tracker explain normal breathing, stronger and softer breaths, quiet moments, the returning breath, release and rest. Follow your own pace. No pause or breath count is required. The microphone estimates relative sound strength, not lung volume. In Tools, cycle through **Numbers only**, **Hide tracker** and **Show guide**.
+
+The Meta edition starts with an ambient campfire. Only confirmed teen and adult profiles can use interactive tracking. Child and unconfirmed profiles stay in ambient mode without microphone, pulse tracking or journaling. [Build the current source](BUILD.md).
+
 A seated campfire on a sheltered shore for Meta Quest. Aim a gentle puff at the logs and watch the flame bend, exposing the coals. When the air settles, the fire catches again. The logs split as they burn, and embers lift from the wood.
 
 **Ember Tide** opens on a moonlit cove. Look up for the aurora, then follow the turquoise glow as a wave rolls over the rock shelf. Rain passes over the water between three ridges of cliffs. The same fire also has a quieter setting, **Campfire**, with a darker sky and natural surf.
@@ -15,6 +24,8 @@ A seated campfire on a sheltered shore for Meta Quest. Aim a gentle puff at the 
 The new video is a silent single-eye capture from the Quest 3 renderer. The headset plays stereo audio and lets you look around. The original code is available under the [MIT License](LICENSE). Third-party materials retain their own [asset terms](ASSETS.md).
 
 ## Install on Quest
+
+These instructions apply to Direct 1.64. The Meta edition uses a separate package.
 
 **Updating from an earlier public release?** Install over it with the same icon and keep your saved sessions. If you have a separate edition with a personal film library, keep that edition on your headset. The public APK uses the same package name and replaces its app content.
 

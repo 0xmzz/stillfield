@@ -54,7 +54,7 @@
     let campfire=direct&&options.campfire===true;
     const mouth=!!(profile?.mouth||options.mouth);
     const segmenter=()=>root.createBreathPhases({hear:options.hear||'both',profile,mouth,
-      sync:true, direct, reverseDirections:direct&&!!options.reverseDirections, startHold:direct?.035:.04, confirm:.16,
+      sync:true, direct, campfire, reverseDirections:direct&&!!options.reverseDirections, startHold:direct?.035:.04, confirm:.16,
       // Mouth mode retains the softer end of an exhale long enough for the
       // envelope and duration readout to include it.
       hang:mouth?.22:(direct?.19:.105), dip:direct?.13:.22, merge:direct?1.05:.7});
@@ -71,12 +71,24 @@
     let lastLength=0,quietSeconds=0,prevGap=null,part=null,from=null,phaseTime=0;
     let quietBasis='sound',lastSoundEnd=null,directionKnown=false;
     let lastCycle=null,period=null,wasActive=false;
+    const phaseEvents=[];
+    function trace(t,event,state){
+      if(!campfire||!ever||!state)return;
+      // Only local relative timings, phase, set and counter. Never keep
+      // microphone samples, features, heart rate or voice content here.
+      phaseEvents.push({at:roundTime(t),event,stage:state.campStage,round:state.round,
+        count:state.breaths,estimated:!!state.campEstimated});
+      if(phaseEvents.length>120)phaseEvents.shift();
+    }
     const series=[],ranges={in:0,out:0,breath:0},lengths={in:[],out:[],breath:[]};
     const cycles=[],tailTimes=[];
     let maxStrength=0;
     const empty=()=>({quiet:null,quietBasis:null,unpaired:false,returnQuiet:null,sounds:[],in:[],out:[],periods:[],strengths:[]});
     let set=empty(),tail=1.6,drop=false,releaseAt=-Infinity,outStarted=false;
     let phrase=null,phraseStart=0,phraseTail=tail,digitalQuiet=false;
+    // A confirmed recovery can survive a swallowed segment-end event.
+    // These are detector-clock observations, never wall time without input.
+    let recoveryQuietAt=null, recoveryMasked=false, softRelease=false;
     let interference=false,guardUntil=-Infinity;
     let voiceSeconds=0,weakSeconds=0,signalSeconds=0,quietMusicSeconds=0,returns=0;
     function setSummary(number,breaths,meta) {
@@ -90,6 +102,7 @@
     }
     function interrupt(){
       phases.interrupt();rounds.interrupt();lastSignal=last=null;
+      recoveryQuietAt=null;softRelease=false;recoveryMasked=true;
       peak=level=fill=energy=weight=activeTime=0;direction=previousDirection='unknown';
       lastDirection=returnAt=-Infinity;hasInput=hadRibs=false;phase='listening';oldRoundState=null;
       air=target=atStart=phaseTime=quietSeconds=soundScale=0;from=part=lastCycle=null;wasActive=false;
@@ -106,21 +119,30 @@
     }
     function update(t,reading,rib) {
       drop=false;
-      if(last!==null && (t-last>.55 || t<last))interrupt();
+      if(last!==null && (t-last>.55 || t<last)){
+        trace(t,'time-gap',oldRoundState);interrupt();
+      }
       const dt=last===null?0:Math.min(.2,Math.max(0,t-last));
       last=t;
       const valid=reading && reading.status!=='unavailable' && reading.on>0 && Number.isFinite(reading.on) && Number.isFinite(reading.level);
       const ribValid=!!(rib?.available && Number.isFinite(rib.depth));
       if(!valid) {
-        if(phase!=='unavailable'){losses++;interrupt();last=t;}
+        if(phase!=='unavailable'){
+          trace(t,'mic-lost',oldRoundState);
+          losses++;interrupt();last=t;
+        }
         unavailable+=dt;phase='unavailable';
+        if(campfire)oldRoundState=rounds.read();
         return snapshot(false,false,'mic');
       }
-      if(phase==='unavailable')interrupt();
+      if(phase==='unavailable'){trace(t,'mic-back',oldRoundState);interrupt();}
       // Rehydrate the round state after a detector interruption. Campfire
       // keeps a valid fullhold/rest boundary across a brief mic loss, so the
       // next credible segment must see that state instead of starting blind.
       if(campfire&&oldRoundState===null)oldRoundState=rounds.read();
+      // Rest and recovery have a real recorded boundary even if there is
+      // no new acoustic onset immediately after the microphone comes back.
+      if(campfire && oldRoundState.phase!=='breathe' && lastSignal===null)lastSignal=clock;
       digitalQuiet=!!reading.digitalQuiet&&!ribValid;
       interference=!!reading.interference&&!ribValid;
       const campBlocked=campfire&&(digitalQuiet||interference);
@@ -131,7 +153,11 @@
       // A speech/no-input frame cannot certify or advance a Campfire
       // boundary. If it interrupted an outward release, disarm that release
       // and return to the full-lung hold for a fresh segment.
+      if(campBlocked){
+        recoveryQuietAt=null;recoveryMasked=true;softRelease=false;
+      }
       if(campBlocked&&oldRoundState?.phase==='release'){
+        trace(t,'release-obscured',oldRoundState);
         rounds.interrupt();
         oldRoundState=rounds.read();
       }
@@ -156,6 +182,16 @@
         else phases.anchorNext('in');
       }
       if(direct&&mouth&&oldRoundState?.phase==='recover')reading={...reading,recovering:true};
+      // Only after a real recovery and quiet interval, admit a softer
+      // release. Keep a margin above both the ambient and release floors.
+      // Confirmation still requires a sustained stroke and excludes speech.
+      const seekingRelease=campfire && oldRoundState?.phase==='fullhold' &&
+        oldRoundState.campSeconds>=.65 && !campBlocked && clock>=guardUntil && !ribValid;
+      if(seekingRelease){
+        const normal=reading.on;
+        const floor=Math.max(normal*.78,reading.off*1.22,(reading.ambient||0)*2.1);
+        if(floor<normal)reading={...reading,on:floor,normalOn:normal};
+      }
       const heardFrame=phases.update(clock,reading);
       // Closing a segment on the same frame as speech/zero input is detector
       // housekeeping, not evidence for a breath boundary.
@@ -320,14 +356,36 @@
         // Never force the expected direction onto the segmenter. A sustained
         // unclassified sound can suggest a transition, marked as an estimate.
         if(campfire){
-          if(oldRoundState?.phase==='hold' && heard.confirmed){
-            // An audible outward tail cannot be the recovery inhale.
-            if(heard.directionKnown && heard.label==='out')cue.pairedRelease=true;
-            cue.estimatedReturn=!heard.directionKnown || quietBasis!=='exhale';
+          cue.blocked=campBlocked;
+          if(oldRoundState?.phase==='rest' && !campBlocked){
+            // After a release a partial sound or unrelated sigh keeps the
+            // completed set on screen. Confirm the new pair once, on its out.
+            cue.restartFirst=ribValid ? !!rib.onset : !single&&heard.count;
+            cue.restartPair=ribValid ? ribDir==='out' : !single&&heard.cyclePaired;
+            cue.restartSingle=!ribValid&&single&&heard.ended&&heard.label==='breath'&&heard.endedDuration>=.34;
+          }
+          if(oldRoundState?.phase==='hold' && !ribValid && heard.active){
+            // After a long gap the mouth classifier sometimes calls the
+            // entire return an exhale. Require longer sustained evidence
+            // for that conflict. Never count it as another active breath.
+            const began=clock-heard.duration;
+            const gapAtStart=oldRoundState.held+dt-heard.duration;
+            const conflict=heard.directionKnown && heard.sounding==='out';
+            if(conflict && gapAtStart>=gapForSet){
+              cue.onset=!!active && heard.duration>=.55;
+              cue.onsetAt=began;
+              cue.estimatedReturn=true;
+            }else if(heard.confirmed){
+              if(conflict)cue.pairedRelease=true;
+              cue.estimatedReturn=!heard.directionKnown || quietBasis!=='exhale';
+            }
           }
           const knownIn=heard.ended===true&&heard.label==='in'&&heard.endedKnown===true;
           const knownOut=heard.ended===true&&heard.label==='out'&&heard.endedKnown===true;
-          const outStart=heard.confirmed===true&&heard.label==='out'&&heard.directionKnown===true;
+          if(oldRoundState?.phase==='fullhold'&&heard.confirmed)
+            softRelease=!!reading.normalOn&&reading.level<reading.normalOn;
+          const outStart=heard.sounding==='out'&&heard.directionKnown===true&&
+            (softRelease ? heard.duration>=.34&&active : heard.confirmed===true);
           const sustained=Number.isFinite(heard.endedDuration)&&heard.endedDuration>=.34;
           const estimatedIn=heard.ended===true&&sustained&&!campBlocked&&
             heard.endedKnown!==true&&heard.directionKnown!==true;
@@ -339,9 +397,24 @@
           cue.recoveryEndKnown=knownIn;
           cue.recoveryEndEstimated=oldRoundState?.phase==='recover'&&estimatedIn;
           cue.recoveryEndAt=(knownIn||estimatedIn)?clock-(Number.isFinite(heard.sinceEnd)?heard.sinceEnd:0):null;
+          if(oldRoundState?.phase==='recover'&&!campBlocked){
+            // Never infer an inhale from silence. Reaching recover required
+            // a confirmed stroke after Serene. If its close was masked or
+            // ambiguous, wait for a new continuous run of real room noise.
+            const quiet=!ribValid&&!active&&reading.level>0&&reading.level<reading.off;
+            if(!quiet)recoveryQuietAt=null;
+            else if(recoveryQuietAt===null)recoveryQuietAt=clock;
+            if(recoveryMasked&&cue.recoveryEnd){
+              cue.recoveryEnd=false;cue.recoveryEndKnown=cue.recoveryEndEstimated=false;
+            }
+            if(!cue.recoveryEnd && recoveryQuietAt!==null && clock-recoveryQuietAt>=.46){
+              cue.recoveryEnd=true;cue.recoveryEndEstimated=true;
+              cue.recoveryEndAt=recoveryQuietAt;
+            }
+          }
           cue.releaseStart=(oldRoundState?.phase==='fullhold')&&(outStart||estimatedOutStart);
           cue.releaseKnown=outStart||knownOut;
-          cue.releaseEstimated=oldRoundState?.phase==='fullhold'&&estimatedOutStart;
+          cue.releaseEstimated=oldRoundState?.phase==='fullhold'&&(estimatedOutStart||softRelease&&outStart);
           cue.releaseStartAt=outStart||estimatedOutStart?clock-Math.max(0,heard.duration||0):null;
           cue.releaseEnd=(oldRoundState?.phase==='release')&&(knownOut||estimatedOutEnd);
           cue.releaseEndAt=(knownOut||estimatedOutEnd)?clock-(Number.isFinite(heard.sinceEnd)?heard.sinceEnd:0):null;
@@ -353,10 +426,12 @@
         }
         snap=rounds.update(clock,cue);
         oldRoundState=snap;
+        for(const event of snap.events)trace(t,event,snap);
         if(snap.countedAmount)events+=snap.countedAmount;
         else if(snap.counted)events++;
         if(snap.events.includes('hold-cancel'))quietCancels++;
         if(snap.events.includes('hold-end')){
+          recoveryQuietAt=null;recoveryMasked=false;softRelease=false;
           returnAt=clock;returns++;
           if(!campfire && !single && !ribValid)phases.anchorNext('out');
           if(campfire)set.recoveryAt=t-snap.campSeconds;
@@ -375,6 +450,8 @@
           const meta=campfire ? {...ended,recoveryAt:set.recoveryAt,releasedAt:t-snap.campSeconds} : ended;
           if(series.length<100)series.push(setSummary(round,ended?.breaths??0,meta));
           set=empty();
+          // Don't pair the completed set's release with a new first cycle.
+          if(campfire){phases.clearPair();lastCycle=null;period=null;softRelease=false;}
           returnAt=-Infinity;
         }
         if(snap.events.includes('next-start'))quietBasis='sound';
@@ -448,6 +525,7 @@
         meanIn:mean(lengths.in),meanOut:mean(lengths.out),meanSound:mean(lengths.breath),
         lastQuiet:quietSeconds>=1.45?+quietSeconds.toFixed(1):prevGap===null?null:+prevGap.toFixed(1),
         falsePauses:quietCancels,losses,unavailableSeconds:+unavailable.toFixed(1),ribSeconds:+ribTime.toFixed(1),
+        ...(phaseEvents.length?{phaseEvents:phaseEvents.slice()}:{}),
         micStats:{speech:roundTime(voiceSeconds),soft:roundTime(weakSeconds),audible:roundTime(signalSeconds),
           quiet:roundTime(quietMusicSeconds),returns},sets};
     }
@@ -458,6 +536,7 @@
         options.campfire=next;
         const previous=rounds.read().phase;
         rounds.options.campfire=next;
+        phases.options.campfire=next;
         // Switching views during active breathing preserves the open stroke.
         if(previous==='rest'&&!next)rounds.leaveRest();
         if(!['breathe','hold'].includes(previous))interrupt();

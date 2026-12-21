@@ -46,6 +46,41 @@ static void check(int hz){
     auto d=c.display(t,true,1,.62f,.35f);
     assert(d.x==.62f&&d.y==.35f&&d.opacity==1);
   }
+  // The Campfire Tools target needs a deliberate hover dwell. A quick pass
+  // and stationary jitter never expose or arm it.
+  c.reset();
+  for(int n=0;n<8;n++){
+    double t=12.+n*.02;
+    sample(0,true,t,1.77f+.008f*std::sin(float(n)),.02f*std::cos(float(n)),.0f);
+    assert(!c.display(t,true).toolsReady);
+  }
+  sample(0,true,12.16,1.77f,0,0,true);
+  assert(!c.toolsReady(12.16,0,true,1.77f,0));
+  assert(!c.display(12.16,true,2,1.77f,0).toolsReady);
+  sample(0,true,12.18,1.77f,0,.16f);
+  assert(!c.display(12.18,true).toolsReady);
+  sample(0,true,12.28,1.77f,0,.16f);
+  assert(!c.display(12.28,true).toolsReady);
+  sample(0,true,12.35,1.77f,0,.16f);
+  assert(!c.toolsReady(12.35,0,true,1.77f,0)); // not yet drawn
+  assert(c.display(12.35,true).toolsReady);
+  sample(0,true,12.38,1.77f,0,.16f,true);
+  assert(c.toolsReady(12.38,0,true,1.77f,0));
+  assert(c.display(12.38,true,2,1.77f,0).toolsReady);
+  assert(!c.toolsReady(12.38,0,false,1.77f,0));
+  c.reset();
+  // Tracking loss and a closed-hand reacquisition restart the dwell.
+  sample(0,true,13.00f,1.77f,0,0);
+  sample(0,true,13.22f,1.77f,0,0);
+  assert(!c.display(13.22,true).toolsReady);
+  sample(0,true,13.23f,1.77f,0,.20f);
+  sample(0,true,13.35f,1.77f,0,0);
+  assert(!c.display(13.35,true).toolsReady);
+  sample(0,true,13.39f,1.77f,0,0);
+  auto dwellDot=c.display(13.39f,true);
+  assert(dwellDot.toolsReady);
+  sample(0,true,13.40f,1.77f,0,0,true);
+  assert(c.toolsReady(13.40,0,true,1.77f,0));
   c.reset();
   // Turning Touch without translating also reveals the pointer.
   c.observe(0,0,false,{},fwd,0,0,false);

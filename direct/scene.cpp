@@ -371,7 +371,7 @@ struct FireScene {
   EmberLight bounce;
   GLint sparkClock=-1,sparkPos=-1,sparkTrail=-1,sparkRect=-1,sparkDepth=-1;
   bool meshProgram=false;
-  GLint scanned=-1,expandHud=-1,sources=-1,pitRect=-1;
+  GLint scanned=-1,expandHud=-1,toolsReady=-1,sources=-1,pitRect=-1;
   FireVolume volume;
   WorldLayer pit,sparks,tracker;
   GLuint grain=0,tiles=0,hearth=0,stars=0,weather=0;
@@ -393,7 +393,10 @@ struct FireScene {
     if(!pit.id){meshProgram=false;pit.create(VS,fragment.c_str());}
     sparks.create(SPARK_VS,SPARK_FS);
     tracker.create(TRACK_VS,TRACK_FS);
-    if(tracker.id)expandHud=glGetUniformLocation(tracker.id,"expanded");
+    if(tracker.id){
+      expandHud=glGetUniformLocation(tracker.id,"expanded");
+      toolsReady=glGetUniformLocation(tracker.id,"toolsReady");
+    }
     if(!pit.id)return;
     split.create(pit.id,shore.pass.id);
     if(shore.count)light.create(shore.pass.id,pit.id);
@@ -520,6 +523,7 @@ struct FireScene {
       glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
       tracker.set(s,s.seatUI?s.panelEye:eye,f);
       glUniform1i(expandHud,full?1:0);
+      glUniform1f(toolsReady,s.cursorToolsReady?1.f:0.f);
       glDrawArrays(GL_TRIANGLES,0,6);
     }else if(s.hud&&layers.readout.id&&(full||s.campTracker)){
       glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);

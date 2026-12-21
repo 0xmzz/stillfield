@@ -221,7 +221,7 @@
           // second matching sound as the rest of that first cycle once,
           // without retroactively asserting that we heard an inhale.
           if(o.mouth&&lastLabel==='out'&&breath.inhale==null&&!breath.pairedSounds){
-            breath.pairedSounds=true;label='out';
+            breath.pairedSounds=true;events.cyclePaired=true;label='out';
           }else label=lastLabel==='in'&&breath.exhale==null?'out':'in';
           result.known=false;s.ambiguous=true;
         }
@@ -230,7 +230,14 @@
       s.directionKnown = !!result.known;
       if (label === lastLabel && gap < (label === 'out' ? o.merge * 1.7 : o.merge) && breath && lastSegment) { s.continues = true; return; }   // one sound in two parts
       if (label === 'out' && breath && breath.inhale != null && breath.exhale == null) {
-        breath.top = Math.max(0, gap); breath.exhale = 0;
+        breath.top = Math.max(0, gap); breath.exhale = 0; events.cyclePaired=true;
+      } else if (o.campfire && o.mouth && !s.forced && label==='in' && lastLabel==='out' &&
+                 breath && breath.inhale==null && !breath.pairedSounds &&
+                 lastSegment?.duration>=.245 && gap<o.merge) {
+        // The first mouth sound can be labelled outward even when the
+        // direction is reversed. Pair the two distinct halves for counting
+        // only, without flipping their reported directions or training data.
+        breath.inhale=0;breath.pairedSounds=true;events.cyclePaired=true;
       } else {
         // A new breath: an inhale, a lone sound, or an exhale whose inhale was too quiet to hear.
         breath = {n: breaths + 1, inhale: label === 'out' ? null : 0, top: null, exhale: label === 'out' ? 0 : null, power: 0, counted: true};
@@ -470,6 +477,9 @@
       // After the inhale hold the next sound is the breath being let go, not a breath to count.
       expectRelease: function (t, seconds) { release = true; releaseUntil = t + (seconds || 8); breath = null; lastLabel = null; },
       newRound: function () { breath = null; lastLabel = null; lastBreath = null; nextAnchor = 'in'; },
+      // Forget pairing across a set boundary without forcing a direction
+      // or dropping the start of the next stroke in a gapless transition.
+      clearPair: function () { breath=null; lastLabel=null; lastBreath=null; lastSegment=null; },
       // Discard a segment spanning setup, tracking loss or a muted microphone.
       // Only the learned acoustic profile survives a break in capture.
       interrupt: function () {

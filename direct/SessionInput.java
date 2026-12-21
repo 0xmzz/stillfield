@@ -16,7 +16,12 @@ final class SessionInput {
     }
 
     static boolean campTools(String action,float x,float y){
-        return ("pinch".equals(action)||"tap".equals(action)||"hold".equals(action))&&atTools(x,y);
+        // A long hold is never a Campfire menu command. It is easy to leave a
+        // hand closed while breathing, and treating that hold as a click made
+        // the Tools panel reappear during otherwise quiet phases. The menu is
+        // opened only by the short release generated for a deliberate pinch or
+        // controller tap over the button.
+        return ("pinch".equals(action)||"tap".equals(action))&&atTools(x,y);
     }
     // Sample on press, before the time spent pinching can shift the tempo.
     static int correction(float x,float y){

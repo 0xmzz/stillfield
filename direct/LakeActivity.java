@@ -59,12 +59,35 @@ public final class LakeActivity extends Activity {
     private JSONArray heartRows=new JSONArray();
     private SharedPreferences prefs;
     private volatile boolean dead=false;
+    // AgeAccess is deliberately fail-closed. Until its one-shot callback says
+    // "allowed", this activity is an ambient-only Campfire with no WebView,
+    // mic policy, Bluetooth link, journal, or interactive controls.
+    private AgeAccess ageAccess;
+    private boolean ageResolved=false,ambientOnly=true;
+    private int normalWorldChoice;
+    private final Runnable ambientTick=new Runnable(){
+        @Override public void run(){
+            if(dead||!ambientOnly||!foreground||!focused||!started)return;
+            float t=SystemClock.elapsedRealtime()*.001f;
+            float glow=.24f+.06f*(float)Math.sin(t*.32);
+            animateXR(.45f,.16f,.48f,.06f,glow,0,0,0);
+            if(songs!=null){
+                songs.camp(true,.08f,.28f,0,.18f,
+                    .04f*(float)Math.sin(t*.21),"rest");
+                songs.surf(true);
+            }
+            ui.postDelayed(this,100);
+        }
+    };
     private boolean started=false,foreground=false,focused=false,ready=false,active=false;
     private boolean grant=false,pending=false,calibration=false,preview=false,show=true,stopping=false;
     private boolean autoPending=true,quickOpen=true,heard=false,resumeAfterSetup=false;
     private int afterStop=HOME;
     private boolean sound,phones,single,reverseSpeakers,reversePhones;
     private boolean guide=true,mixedCheck=false,campTracker=true;
+    private final PhaseGuide phaseGuide=new PhaseGuide();
+    private String phaseCaption="";
+    private boolean captions=true;
     private int campRound=1,campCount=0;
     private String campPhase="breathing";
     private float campPhaseTime=0;
@@ -128,7 +151,7 @@ public final class LakeActivity extends Activity {
     // The intent only presents an invitation. Only a tap in the focused
     // headset authorizes one mic check. Never expose a normal lake session.
     private void inviteCheck(Intent intent){
-        if(intent==null||!intent.getBooleanExtra("stillfieldCheck",false))return;
+        if(ambientOnly||!ageResolved||intent==null||!intent.getBooleanExtra("stillfieldCheck",false))return;
         intent.removeExtra("stillfieldCheck");
         if(dead||pending||grant||nearbyPending||stopping||preview||calibration)return;
         if(active){
@@ -140,7 +163,7 @@ public final class LakeActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);
-        inviteCheck(intent);
+        if(!ambientOnly&&ageResolved)inviteCheck(intent);
     }
     private void clearCheck(){
         usbCheck=false;checkSnapshot=CHECK_IDLE;checkExpires=0;
@@ -159,6 +182,7 @@ public final class LakeActivity extends Activity {
         ui.postDelayed(()->{if(fireTrace.token()==token)fireTrace.clear();},60000);
     }
     @Override public void dump(String prefix,FileDescriptor fd,PrintWriter writer,String[] args){
+        if(ambientOnly||!ageResolved)return;
         // This is a separate, shell-only operation. No launch intent, normal
         // bug report, mic check or ordinary session arms or reveals the trace.
         int idx=args==null?-1:java.util.Arrays.asList(args).indexOf("stillfield-fire");
@@ -197,10 +221,12 @@ public final class LakeActivity extends Activity {
         single=prefs.getBoolean("single",false);
         guide=prefs.getBoolean("guide",true);
         campTracker=prefs.getBoolean("campTracker",true);
+        captions=prefs.getBoolean("phaseCaptions",true);
         // Start this upgrade by the fire. Remember any later choice as usual.
         if(!prefs.getBoolean("campIntroduced",false))
             prefs.edit().putInt("worldChoice",CAMP).putBoolean("campIntroduced",true).apply();
         worldChoice=Math.max(0,Math.min(CAMP,prefs.getInt("worldChoice",CAMP)));
+        normalWorldChoice=worldChoice;
         emberTide=prefs.getBoolean("emberTide",true);
         mixedCheck=prefs.getBoolean("mixedCheck",false);
         reverseSpeakers=prefs.getBoolean("reverseSpeakers",false);
@@ -221,19 +247,68 @@ public final class LakeActivity extends Activity {
             if(!started){failed("Could not start the renderer");return;}
             if(worldChoice==CAMP){emberTideXR(emberTide);worldXR(CAMP);}
             songs=new SongPlayer(this);
-            micPolicy=new MicPolicy(this,ui);
-            if(Build.VERSION.SDK_INT>=31 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)){
-                try{heart=new HeartLink(this,ui,this::heartChanged,this::heartSample);}
-                catch(RuntimeException ignored){Log.w(TAG,"Optional Bluetooth unavailable");}
-            }
-            inviteCheck(getIntent());
-            redraw();prepareEngine();
-            Log.i(TAG,"Activity created. OpenXR and offline engine starting");
+            // Fail closed into a usable fire while AgeAccess resolves. The
+            // normal WebView/mic/BLE stack is created only from onAgeAccess.
+            startAmbient();
+            ageAccess=new AgeAccess(this,this::onAgeAccess);
+            ageAccess.start();
+            Log.i(TAG,"Activity created. OpenXR and age gate starting");
         }catch(Exception|LinkageError err){Log.e(TAG,"Startup",err);failed("Could not load the lake");}
     }
     private void failed(String s){
         Log.e(TAG,s);Toast.makeText(this,s+". Reopen Stillfield Direct.",Toast.LENGTH_LONG).show();
         finish();
+    }
+    /** One-shot AgeAccess result. The callback is already delivered on UI. */
+    private void onAgeAccess(boolean allowed){
+        if(dead||ageResolved)return;
+        ageResolved=true;
+        if(!allowed){
+            startAmbient();
+            return;
+        }
+        ambientOnly=false;
+        // Ambient startup temporarily forces Campfire; restore the user's
+        // saved world and normal interaction state before opening the engine.
+        worldChoice=normalWorldChoice;
+        campActive=false;active=false;stopping=false;screen=HOME;
+        show=true;heard=false;quickOpen=true;micLost=false;
+        ui.removeCallbacks(ambientTick);
+        if(songs==null)songs=new SongPlayer(this);
+        songs.camp(false,0,0,0);
+        songs.surf(false);
+        micPolicy=new MicPolicy(this,ui);
+        if(Build.VERSION.SDK_INT>=31 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)){
+            try{heart=new HeartLink(this,ui,this::heartChanged,this::heartSample);}
+            catch(RuntimeException ignored){Log.w(TAG,"Optional Bluetooth unavailable");}
+        }
+        try{
+            inviteCheck(getIntent());
+            prepareEngine();
+            redraw();
+        }catch(IOException err){failed("Could not load the lake");}
+    }
+    /** Ambient is the safe default and the complete child/unknown experience. */
+    private void startAmbient(){
+        ambientOnly=true;
+        campActive=true;
+        active=false;stopping=false;pending=grant=calibration=preview=false;
+        screen=HOME;show=false;heard=false;quickOpen=false;micLost=false;
+        worldChoice=CAMP;
+        worldXR(CAMP);emberTideXR(emberTide);
+        if(songs==null)songs=new SongPlayer(this);
+        songs.allow(false);
+        animateXR(.45f,.16f,.48f,.06f,.24f,0,0,0);
+        paintXR(null,false,false,night(),false,true,false);
+        ui.removeCallbacks(ambientTick);
+        updateAmbientAudio();
+    }
+    private void updateAmbientAudio(){
+        if(!ambientOnly||dead||songs==null)return;
+        ui.removeCallbacks(ambientTick);
+        boolean playing=foreground&&focused&&started;
+        songs.allow(playing&&sound);
+        if(playing)ambientTick.run();
     }
     // Private foreground audio engine. No INTERNET permission, browser intent
     // or external navigation. The only document is compiled into this APK.
@@ -313,7 +388,7 @@ public final class LakeActivity extends Activity {
     private final Runnable wakeCheck=this::startWhenWorn;
     private void startWhenWorn(){
         ui.removeCallbacks(wakeCheck);
-        if(dead||!foreground||!focused||!ready||!autoPending||active||stopping||
+        if(dead||ambientOnly||!ageResolved||!foreground||!focused||!ready||!autoPending||active||stopping||
             pending||nearbyPending||grant||screen!=HOME||isFinishing())return;
         if(!getSystemService(PowerManager.class).isInteractive()){
             // OpenXR focus can precede display wake. Recheck all gates when it catches up.
@@ -324,6 +399,7 @@ public final class LakeActivity extends Activity {
             start(false,false);
     }
     private void lake(){
+        if(ambientOnly)return;
         if(skies.running())stopSkies();
         if(screen==CHECK_INTRO)cancelCheck();
         if(screen==CHECK_RESULT){clearCheck();fitResult=null;}
@@ -333,6 +409,7 @@ public final class LakeActivity extends Activity {
         hud.invalidate();redraw();startWhenWorn();
     }
     private void setup(int target){
+        if(ambientOnly||!ageResolved)return;
         if(active){
             // End capture before Android can show a Nearby Devices dialog.
             // An empty listening period creates no journal entry.
@@ -349,6 +426,7 @@ public final class LakeActivity extends Activity {
         if(target==BAND&&heart!=null&&!withHeart()&&foreground&&focused)wantHeart(FIND);
     }
     private void loadChart(int index){
+        if(ambientOnly||!ageResolved)return;
         screen=CHART;chart.loading();hud.invalidate();redraw();
         js("window.engine.report("+Math.max(0,index)+","+useDeviceClock()+");void 0");
     }
@@ -375,7 +453,7 @@ public final class LakeActivity extends Activity {
     }
     // The standalone preview runs without capture.
     private void startSkies(boolean results){
-        if(active||stopping||!foreground||!focused||dead||!ready||skies.running())return;
+        if(ambientOnly||!ageResolved||active||stopping||!foreground||!focused||dead||!ready||skies.running())return;
         worldXR(-1);
         autoPending=false;
         clearCorrections();
@@ -417,7 +495,7 @@ public final class LakeActivity extends Activity {
         else {screen=TOOLS;hud.invalidate();redraw();}
     }
     private void wantHeart(int action){
-        if(heart==null||nearbyPending||active)return;
+        if(ambientOnly||!ageResolved||heart==null||nearbyPending||active)return;
         nearbyDenied=false;heartAction=action;
         if(nearbyGranted()){resumeHeart();return;}
         nearbyPending=true;redraw();
@@ -613,10 +691,16 @@ public final class LakeActivity extends Activity {
                     campPhase=b.optString("campPhase","breathing");
                     campPhaseTime=(float)b.optDouble("campSeconds",0);
                     campEstimated=b.optBoolean("campEstimated");
+                    if(campActive&&campTracker&&captions&&screen==HOME&&focused&&foreground){
+                        phaseCaption=phaseGuide.update(SystemClock.elapsedRealtime(),campRound,campCount,campPhase,
+                            tracked,lost||b.optBoolean("guideBlocked"),b.optBoolean("guideActive"),
+                            number(b,"guideStrength"),campEstimated);
+                    }else phaseCaption="";
                     if(tracked&&!heard&&!preview&&!calibration&&foreground&&focused)worldXR(worldChoice);
                     heard|=tracked;quickOpen=quickOpen&&opening&&!heard;
                     setFilm(b);
                     micLost=lost;
+                    // The tracker shader reveals Tools only after a deliberate hover.
                     hud.guide(pace,!preview,calibration);
                     targets=!campActive&&b.optBoolean("targets")&&screen==HOME&&!preview&&!calibration;
                     canCorrect=eligible&&targets;
@@ -638,6 +722,12 @@ public final class LakeActivity extends Activity {
     }
     private void redraw(){
         if(!started||dead)return;
+        if(ambientOnly){
+            // No HUD, pointer, timer, breath phase, journal, or menu exists
+            // before an allowed age result (and never exists for CH/unknown).
+            paintXR(null,false,false,night(),false,true,false);
+            return;
+        }
         boolean visible=true,changed=false;
         boolean welcome=screen==HOME&&ready&&!grant&&!pending&&!nearbyPending&&!stopping&&
             (!active||(!preview&&!calibration&&quickOpen&&show));
@@ -665,7 +755,7 @@ public final class LakeActivity extends Activity {
             if(active&&!calibration)changed=hud.choices("Session",campActive?
                 "Breathe naturally   ·   A soft exhale moves the fire   ·   Rest as long as you like":
                 "End session opens your chart","Continue","End session",
-                "Light · "+DISPLAYS[display],"Recenter",campActive?(campTracker?"Hide tracker":"Show tracker"):(show?"Hide numbers":"Show numbers"),"Worlds",
+                "Light · "+DISPLAYS[display],"Recenter",campActive?(!campTracker?"Show guide":captions?"Numbers only":"Hide tracker"):(show?"Hide numbers":"Show numbers"),"Worlds",
                 withHeart()?"Heart rate · "+heart.status():"Connect heart rate","Save and open tools");
             else changed=hud.choices("Stillfield",resetStatus.isEmpty()?
                 "Tap to choose   ·   Hold the mic check to reset tap learning":resetStatus,
@@ -679,8 +769,8 @@ public final class LakeActivity extends Activity {
             changed=hud.welcome(active?top:"Pinch to begin",active?sub:
                 note.isEmpty()?"Point with either hand and pinch to choose":note,label,detail,active);
         }else if(active){
-            changed=campActive&&!micLost&&!stopping?hud.campfireLive(withHeart()?heart.status():"",campRound,campCount,
-                    campPhase,campPhaseTime,campTracker,campEstimated,emberTide):
+            changed=campActive&&!stopping?hud.campfireLive(withHeart()?heart.status():"",campRound,campCount,
+                    campPhase,campPhaseTime,campTracker,campEstimated,emberTide,micLost,phaseCaption):
                 hud.live(stopping?"Finishing…":top,stopping?"":sub,
                 calibration&&!stopping?(usbCheck?"PC check   ·   Follow the cues":"Mic check   ·   Follow the cues"):
                 !preview&&!stopping&&withHeart()?"Heart rate   ·   "+heart.status():"",show||preview||calibration||stopping||micLost);
@@ -693,8 +783,8 @@ public final class LakeActivity extends Activity {
         int mode=night();
         if(changed||mode!=lastNight)
             paintXR(changed?hud.bitmap:null,visible,!stopping,mode,screen==HOME&&active&&heard&&show&&!stopping&&!campActive,
-                campActive&&screen==HOME&&!stopping&&!micLost,
-                campActive&&screen==HOME&&campTracker&&!stopping&&!micLost);
+                campActive&&screen==HOME&&!stopping,
+                campActive&&screen==HOME&&campTracker&&!stopping);
         lastNight=mode;
     }
     private void chooseWorld(int choice){
@@ -726,7 +816,7 @@ public final class LakeActivity extends Activity {
         save();hud.invalidate();redraw();
     }
     private void start(boolean check,boolean listen){
-        if(!foreground||!focused||active||pending||!ready||dead)return;
+        if(ambientOnly||!ageResolved||!foreground||!focused||active||pending||!ready||dead)return;
         if(!check||!usbCheck)clearCheck();
         fitResult=null;
         autoPending=false;screen=HOME;preview=listen;calibration=check;note="";
@@ -740,6 +830,7 @@ public final class LakeActivity extends Activity {
         worldXR(campActive?CAMP:-1);
         stopSetFilm();lastFilmSerial=0;
         clearCorrections();
+        phaseGuide.reset();phaseCaption="";
         campRound=1;campCount=0;campPhase="breathing";campPhaseTime=0;campEstimated=false;
         hud.clearTrace();hud.guide(null,!preview,calibration);
         songs.select(phones);
@@ -752,6 +843,7 @@ public final class LakeActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] result){
         super.onRequestPermissionsResult(code,p,result);
+        if(ambientOnly||!ageResolved)return;
         if(code==NEARBY&&!dead&&nearbyPending){
             nearbyPending=false;nearbyDenied=!nearbyGranted();
             if(nearbyDenied)heartAction=0;
@@ -786,7 +878,7 @@ public final class LakeActivity extends Activity {
         stopping=true;screen=HOME;redraw();js(interrupted?"window.engine.pause()":"window.engine.stop()");
     }
     private void act(String action,float x,float y){
-        if(!foreground||!focused||!ready||pending||nearbyPending||grant||stopping)return;
+        if(ambientOnly||!ageResolved||!foreground||!focused||!ready||pending||nearbyPending||grant||stopping)return;
         // The press marks the start of the breath, even before the sound.
         // Release is still reserved for ordinary menu selections.
         if(SessionInput.correctionAction(action)){
@@ -820,6 +912,7 @@ public final class LakeActivity extends Activity {
         if(screen==HOME&&active&&campActive&&SessionInput.campTools(action,x,y)){
             screen=TOOLS;clearCorrections();note="";hud.invalidate();redraw();return;
         }
+        if(screen==HOME&&active&&campActive&&"hold".equals(action))return;
         // Off-target releases never hide the controls.
         if(screen==HOME&&active&&"pinch".equals(action))return;
         // Long-holding the Mouth check row while idle clears only the learned
@@ -917,7 +1010,13 @@ public final class LakeActivity extends Activity {
         else if(active){
             if(i==3){centerXR();screen=HOME;}
             if(i==4){
-                if(campActive)campTracker=!campTracker; else show=!show;
+                if(campActive){
+                    if(!campTracker){campTracker=true;captions=true;phaseGuide.reset();}
+                    else if(captions)captions=false;
+                    else campTracker=false;
+                    phaseCaption="";
+                    prefs.edit().putBoolean("phaseCaptions",captions).apply();
+                } else show=!show;
                 prefs.edit().putBoolean("campTracker",campTracker).apply();
                 screen=HOME;
             }
@@ -942,29 +1041,33 @@ public final class LakeActivity extends Activity {
             if(dead||isFinishing())return;
             switch(name){
                 case "focus":
-                    focused=true;Log.i(TAG,"XR focused");resumeHeart();resumeGrant();redraw();startWhenWorn();break;
+                    focused=true;Log.i(TAG,"XR focused");updateAmbientAudio();resumeHeart();resumeGrant();redraw();startWhenWorn();break;
                 case "blur":
                     if(skies.running())finishSkies();
                     if(screen==CHECK_RESULT)clearCheck();
-                    focused=false;suspendHeart();stop(true);break;
+                    focused=false;updateAmbientAudio();suspendHeart();stop(true);break;
                 case "ready":
                     Log.i(TAG,"Startup "+detail+" "+(SystemClock.elapsedRealtime()-openedAt)+" ms");
                     if(!active)animateXR(.45f,0,.24f,0,0,0,0,0);
                     redraw();startWhenWorn();break;
                 case "pinch":
+                    if(ambientOnly)return;
                     // Corrections have already been handled on press.
                     if(screen==HOME&&active&&!preview&&!calibration)
                         act(quickOpen&&!heard?"tap":"pinch",x,y);
                     else if(screen!=HOME||!active||preview||quickOpen&&!heard&&!calibration)act("tap",x,y);
                     break;
-                case "down":case "tap":case "hold":act(name,x,y);break;
-                case "end":if(skies.running())finishSkies();if(screen==CHECK_RESULT)clearCheck();focused=false;suspendHeart();stop(true);break;
+                case "down":case "tap":case "hold":
+                    if(!ambientOnly)act(name,x,y);
+                    break;
+                case "end":if(skies.running())finishSkies();if(screen==CHECK_RESULT)clearCheck();focused=false;updateAmbientAudio();suspendHeart();stop(true);break;
                 case "finished":finish();break;
                 case "error":failed("OpenXR: "+detail);break;
             }
         });
     }
     @Override public void onBackPressed(){
+        if(ambientOnly){finish();return;}
         if(skies.running()){finishSkies();return;}
         if(screen==PICK){bandTap(0);return;}
         if(screen!=HOME){lake();}
@@ -975,25 +1078,31 @@ public final class LakeActivity extends Activity {
         super.onResume();foreground=true;
         if(engine!=null)engine.onResume();
         if(started)foregroundXR(true);
+        updateAmbientAudio();
         ui.removeCallbacks(clockTick);clockTick.run();
         resumeHeart();resumeGrant();startWhenWorn();
     }
     @Override public void onPause(){
+        ui.removeCallbacks(ambientTick);
         if(skies.running())finishSkies();
         if(screen==CHECK_RESULT)clearCheck();
         if(!active&&!pending&&!grant&&screen==HOME)autoPending=true;
         foreground=false;suspendHeart();stop(true);
+        updateAmbientAudio();
         ui.removeCallbacks(wakeCheck);
         ui.removeCallbacks(clockTick);
         if(started)foregroundXR(false);
         super.onPause();
     }
     @Override public void onDestroy(){
+        dead=true;
         endWatch("closed");fireTrace.clear();
+        ui.removeCallbacks(ambientTick);
+        if(ageAccess!=null)ageAccess.close();
         stopSetFilm();
         stopSkies();
         clearCheck();
-        dead=true;ui.removeCallbacksAndMessages(null);
+        ui.removeCallbacksAndMessages(null);
         if(heart!=null)heart.close();
         if(songs!=null)songs.close();
         if(film!=null)film.close();

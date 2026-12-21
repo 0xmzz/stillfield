@@ -1,11 +1,4 @@
-"""Build the portable, offline Stillfield Direct Quest APK.
-
-The public source builds Campfire without optional film assets. Set JAVA_HOME,
-ANDROID_SDK_ROOT (or ANDROID_HOME), and ANDROID_NDK_HOME. The conventional
-debug keystore is read from the user's .android directory. This script never
-creates a key, contacts a service, or reads files outside this project and the
-configured toolchain and optional flame asset locations.
-"""
+"""Build Stillfield for development with your own Android debug key. See BUILD.md."""
 from __future__ import annotations
 
 import hashlib
@@ -131,6 +124,19 @@ def build() -> None:
                     (tmp / "libopenxr_loader.so").write_bytes(archive.read(entry))
         loader = required_file("OpenXR arm64 loader", tmp / "libopenxr_loader.so")
 
+        # Direct Android build. This pinned AAR has no dependencies, resources,
+        # extra permissions or manifest components. Do not bundle the x86 or 32-bit libraries.
+        sdk = required_file("Meta Platform SDK 77.0.1", Path(os.environ["STILLFIELD_PLATFORM_AAR"]))
+        if hashlib.sha256(sdk.read_bytes()).hexdigest() != "3d64b23d4cdfcc88a38758a7b403c5784eacc208b5ab6296e814e77dfa3fc9d3":
+            fail("Meta Android Platform SDK checksum mismatch.")
+        platform_jar = tmp / "platform.jar"
+        platform_native = ("libovrplatformloader.so", "libpsdk_jni.so")
+        with zipfile.ZipFile(sdk) as archive:
+            platform_jar.write_bytes(archive.read("classes.jar"))
+            (assets / "Meta-Platform-SDK-LICENSE.txt").write_bytes(archive.read("LICENSE"))
+            for name in platform_native:
+                (tmp / name).write_bytes(archive.read("jni/arm64-v8a/" + name))
+
         (assets / "engine.html").write_bytes(page())
         shutil.copyfile(ROOT / "public/assets/nightfall-alps.png", assets / "lake.png")
         for name in ("fire1.pcm", "fire2.pcm", "surf154.pcm", "fire-sources.txt",
@@ -144,29 +150,29 @@ def build() -> None:
             shutil.copyfile(source, assets / name)
         shutil.copyfile(SDK_ASSET / "LICENSE", assets / "OpenXR-LICENSE.txt")
 
+        shutil.copyfile(ROOT / "ASSETS.md", assets / "ASSETS.md")
+        shutil.copyfile(ROOT / "LICENSE", assets / "Stillfield-LICENSE.txt")
         sources = sorted(HERE.glob("*.java"))
+        if any(src.stem == "ReviewProvider" for src in sources):
+            fail("Private diagnostic export must not ship.")
         run(java_home / "bin" / "javac.exe", "-encoding", "UTF-8", "-source", "8",
-            "-target", "8", "-classpath", android_jar, "-d", classes, *sources)
+            "-target", "8", "-classpath", os.pathsep.join(map(str, (android_jar,platform_jar))), "-d", classes, *sources)
         run(build_tools / "d8.bat", "--min-api", "29", "--lib", android_jar,
-            "--output", dex, *classes.rglob("*.class"))
-        # The source checkout works offline without either optional third-party
-        # bake. If supplied, use only these two exact processed files.
+            "--output", dex, platform_jar, *classes.rglob("*.class"))
+        # Public distribution always uses the built-in fire path.
         flags = []
         optional = {"camp-motion.bin": "SF_NO_MOTION", "plume148.bin": "SF_NO_PLUME"}
-        local_fire = Path(os.environ.get("STILLFIELD_FIRE_ASSETS", HERE)).resolve()
+        local_fire = HERE
         for line in (HERE / "assets.sha256").read_text(encoding="ascii").splitlines():
             expected, name = line.split()
             source = (local_fire if name in optional else HERE) / name
-            if name in optional and not source.is_file():
+            if name in optional:
                 flags.append("-D" + optional[name])
                 print("Alternate fire path without", name, flush=True)
                 continue
             with source.open("rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                     fail(f"Asset checksum mismatch for {name}.")
-            if name in optional:
-                target = "optional-motion.bin" if name == "camp-motion.bin" else "optional-plume.bin"
-                shutil.copyfile(source, tmp / target)
         basis = hashlib.sha256()
         for mesh in ("pit144.bin", "wood149.bin"):
             basis.update((HERE / mesh).read_bytes())
@@ -199,6 +205,8 @@ def build() -> None:
                 archive.write(dex_file, dex_file.name)
             archive.write(tmp / "libstillfield.so", "lib/arm64-v8a/libstillfield.so")
             archive.write(loader, "lib/arm64-v8a/libopenxr_loader.so")
+            for name in platform_native:
+                archive.write(tmp / name, "lib/arm64-v8a/" + name)
         aligned, signed = tmp / "aligned.apk", tmp / "app.apk"
         run(build_tools / "zipalign.exe", "-f", "4", unsigned, aligned)
         run(build_tools / "apksigner.bat", "sign", "--ks", keystore,
@@ -207,12 +215,12 @@ def build() -> None:
         run(build_tools / "apksigner.bat", "verify", "--verbose", signed)
         with zipfile.ZipFile(signed) as package:
             paths = set(package.namelist())
-            if any(name.lower().endswith((".mp4", ".webm", ".keystore", ".jks", ".pem"))
+            if any(name.lower().endswith((".mp4", ".webm", ".keystore", ".jks", ".pem", ".p12", ".dpapi"))
                    for name in paths):
                 fail("Unexpected movie or private signing material in the public build.")
             if not {"assets/surf154.pcm", "assets/engine.html", "lib/arm64-v8a/libstillfield.so"} <= paths:
                 fail("The public package is incomplete.")
-        output = ROOT / "dist/Stillfield-Direct.apk"
+        output = ROOT / "dist/Stillfield-dev.apk"
         output.parent.mkdir(exist_ok=True)
         shutil.copyfile(signed, output)
         print(f"{output} {hashlib.sha256(output.read_bytes()).hexdigest()}")

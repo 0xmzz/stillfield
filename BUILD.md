@@ -1,6 +1,6 @@
-# Building Stillfield Direct
+# Building Stillfield 1.67
 
-For installation only, use the [prebuilt APK](https://github.com/0xmzz/stillfield/releases/tag/v1.64.0). It contains the fire, procedural worlds, the Three Skies score and the local breath engine. The public build omits the personal film library. The checkout includes the offline assets needed to build Campfire.
+The source builds a development copy of the Meta edition. The [older standalone APK](https://github.com/0xmzz/stillfield/releases/tag/v1.64.0) is Direct 1.64.
 
 ## Windows build
 
@@ -18,27 +18,25 @@ if (-not (Test-Path -LiteralPath $key)) {
 }
 ```
 
+Obtain the Android Platform SDK AAR from [Maven Central](https://central.sonatype.com/artifact/com.meta.horizon.platform.ovr/android-platform-sdk/77.0.1) under Meta's SDK terms. Set the path to your copy. The build verifies its SHA-256 before extraction.
+
+```powershell
+$env:STILLFIELD_PLATFORM_AAR = 'C:/sdk/android-platform-sdk-77.0.1.aar'
+```
+
+For a separate Meta app, use your own application ID in `direct/AgeAccess.java` and corresponding Android package in the manifest. The Meta profile check requires a configured app and eligible account. If it cannot confirm access, the fire remains ambient. Keep this fallback when testing.
+
 From the repository root, run
 
 ```powershell
 python -B direct/build.py
 ```
 
-The script checks the bundled OpenXR archive, compiles Java and ARM64 C++, packages the local web engine, signs the APK and verifies its signature. The output is `dist/Stillfield-Direct.apk`. Keep your keystore private. Android requires the same signing key for in-place updates. A personal build with a different key cannot update the downloadable APK. Removing an existing installation also removes its local session data.
+The script checks the bundled OpenXR archive, compiles Java and ARM64 C++, packages the local web engine, signs the APK and verifies its signature. The output is `dist/Stillfield-dev.apk`. Keep your keystore private. Android requires the same signing key for in-place updates. A personal build with a different key cannot update the downloadable APK. Removing an existing installation also removes its local session data.
 
-## Optional flame effects
+## Flame assets
 
-A plain checkout builds with the simulated flame and the CC BY-SA split-flame atlas. The release APK also integrates two separately prepared inputs. Neither raw recordings nor these optional packed files are in the repository. The build never downloads them.
-
-To reproduce the extra layers, obtain the source files separately under their [respective terms](ASSETS.md). The preparation scripts use Python, NumPy, SciPy, OpenCV and FFmpeg. Use the 200-frame VDB archive described in [the motion notes](direct/camp-motion-sources.txt) and the 1080 × 1920 recording linked in [the plume notes](direct/plume148-sources.txt).
-
-```powershell
-python -B direct/pack_camp_volume.py path/to/campfire.zip
-python -B direct/prepare_plume148.py path/to/8710513-hd_1080_1920_30fps.mp4
-python -B direct/build.py
-```
-
-The scripts write `camp-motion.bin` and `plume148.bin` to `direct/`. Set `STILLFIELD_FIRE_ASSETS` to another directory if you already prepared those files elsewhere. The build uses each optional file only if present and checks it against [the asset manifest](direct/assets.sha256). A mismatch stops the build. Do not commit the optional inputs or outputs.
+This version uses the simulated flame and split-flame atlas. The optional external motion and plume files used in older builds are excluded.
 
 ## Local checks and preview
 

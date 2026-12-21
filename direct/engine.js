@@ -338,6 +338,9 @@
       ? {...run.fire.update(elapsed,b,display,fireReading),campfire:true,liveTone:false} : null;
     if(campfireFrame){
       campfireFrame.campPhase=campStage;
+      campfireFrame.guideBlocked=!!(b.interference||b.digitalQuiet||b.phase==='unavailable');
+      campfireFrame.guideActive=!!(b.active&&!campfireFrame.guideBlocked);
+      campfireFrame.guideStrength=campfireFrame.guideActive?clamp(finite(b.strokeStrength)):0;
       campfireFrame.campEstimated=!!b.campEstimated;
       campfireFrame.campSeconds=campStage==='breathing'?elapsed:Math.max(0,finite(b.campSeconds));
     }

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.stillfield.direct" android:versionCode="77" android:versionName="1.64.0">
+    package="dev.stillfield.quest" android:installLocation="auto" android:versionCode="80" android:versionName="1.67.0">
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
@@ -19,14 +19,15 @@
         <intent><action android:name="org.khronos.openxr.OpenXRRuntimeService"/></intent>
         <intent><action android:name="org.khronos.openxr.OpenXRApiLayerService"/></intent>
     </queries>
-    <application android:allowBackup="false" android:label="Stillfield Direct"
+    <application android:allowBackup="false" android:label="Stillfield"
+        android:debuggable="false" android:resizeableActivity="false"
         android:theme="@style/AppTheme" android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher" android:usesCleartextTraffic="false"
         android:extractNativeLibs="true" android:hardwareAccelerated="true">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|quest3|quest3s"/>
         <meta-data android:name="com.oculus.handtracking.frequency" android:value="LOW"/>
         <meta-data android:name="com.oculus.handtracking.version" android:value="V2.0"/>
-        <activity android:name=".LakeActivity" android:launchMode="singleTask"
+        <activity android:name="dev.stillfield.direct.LakeActivity" android:launchMode="singleTask"
             android:exported="true" android:screenOrientation="landscape"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode|density">
             <meta-data android:name="com.oculus.vr.focusaware" android:value="true"/>

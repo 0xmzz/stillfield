@@ -26,7 +26,7 @@
     var phase = 'breathe', round = 1, breaths = 0, lastCue = -Infinity, phaseStart = 0, settleUntil = 0;
     var holdStart = 0, recoverStart = 0, recoveryEnd = -Infinity, releaseStart = -Infinity, releaseEnd = -Infinity;
     var lastHold = null, now = 0, holds = [], campEstimated = false, restEstimated = false,
-      restCandidate = 0, restCandidateAt = -Infinity;
+      restCandidateAt = -Infinity;
 
     function campStage() {
       if (!o.campfire) return null;
@@ -75,7 +75,7 @@
         if (count && now >= settleUntil && (detailed || now - lastCue >= o.minInterval)) {
           breaths += 1; lastCue = now; counted = true;
         } else if (breaths >= o.minBreaths && now - lastCue >= o.gap) {
-          holdStart = lastCue; enter('hold'); events.push('hold-start');
+          holdStart = lastCue; campEstimated=false; enter('hold'); events.push('hold-start');
         } else if (!o.live && round > 1 && breaths === 0 && now - phaseStart >= o.idleFinish) {
           enter('done'); events.push('finish');
         }
@@ -83,14 +83,14 @@
         if (onset) {
           var resumed = o.live && Number.isFinite(cue.onsetAt) ? Math.min(now, Math.max(holdStart, cue.onsetAt)) : now;
           if (resumed - holdStart < o.falseAlarm || (o.live && cue.pairedRelease)) {
-            enter('breathe'); lastCue = now; events.push('hold-cancel');
+            enter('breathe'); campEstimated=false; lastCue = now; events.push('hold-cancel');
             if (!detailed || count) { breaths += 1; counted = true; }
           } else {
             lastHold = resumed - holdStart;
             // Campfire's return clock begins at the actual returning inhale
             // onset, not at the detector's later confirmation frame.
             recoverStart = o.campfire ? resumed : now;
-            campEstimated = o.campfire && cue.estimatedReturn===true;
+            campEstimated = o.campfire && (campEstimated || cue.estimatedReturn===true);
             enter('recover'); events.push('hold-end');
           }
         }
@@ -121,24 +121,22 @@
               Math.max(0, releaseStart - recoveryEnd) : null});
           events.push('round-end');
           events.push('release-end');
-          campEstimated = false; restEstimated = completedEstimated; restCandidate = 0;
+          campEstimated = false; restEstimated = completedEstimated;
           restCandidateAt = -Infinity;
           enter('rest');
         }
       } else if (phase === 'rest' && o.campfire) {
-        // A single sigh is not enough to start a new round. Keep it buffered
-        // until a second credible cycle arrives, then preserve both counts.
-        if (count) {
-          if (now - restCandidateAt > o.falseAlarm) restCandidate = 0;
-          if (!restCandidate) restCandidateAt = now;
-          restCandidate += 1;
-          if (restCandidate >= 2) {
-            round += 1; breaths = restCandidate; restCandidate = 0;
-            restCandidateAt = -Infinity;
-            recoveryEnd = releaseStart = releaseEnd = -Infinity;
-            restEstimated = false;
-            lastCue = now; counted = 2; enter('breathe'); events.push('next-start');
-          }
+        // Keep the last set's pulse and counts intact until we see one
+        // actual cycle. Don't wait for two inhale counts and replay both.
+        if (cue.blocked || now - restCandidateAt > o.falseAlarm) restCandidateAt = -Infinity;
+        if (cue.restartFirst) restCandidateAt = now;
+        if (!cue.blocked && (cue.restartSingle ||
+            (cue.restartPair && Number.isFinite(restCandidateAt)))) {
+          round += 1; breaths = 1; counted = true;
+          restCandidateAt = -Infinity;
+          recoveryEnd = releaseStart = releaseEnd = -Infinity;
+          restEstimated = false;
+          lastCue = now; enter('breathe'); events.push('next-start');
         }
       } else if (phase === 'recover') {
         // Live sound follows the next cycle, even if it arrives immediately.
@@ -164,7 +162,10 @@
       // interruption. Preserve it across microphone reconnects and gaps.
       // An interrupted release is no longer a confirmed outward boundary. Go
       // back to the full-lung hold and require a fresh, credible release.
-      if(o.campfire && phase === 'rest'){restCandidate=0;restCandidateAt=-Infinity;return;}
+      if(o.campfire && phase === 'rest'){restCandidateAt=-Infinity;return;}
+      // Preserve an accepted return across a drop. Only *new*, clean
+      // microphone samples can certify a subsequent quiet boundary.
+      if(o.campfire && (phase === 'hold'||phase === 'recover')){campEstimated=true;return;}
       if(o.campfire && phase === 'release') {
         campEstimated = true;
         releaseStart = releaseEnd = -Infinity;
@@ -176,7 +177,7 @@
     }
     function leaveRest(){
       if(phase!=='rest')return;
-      round++;breaths=0;restCandidate=0;restCandidateAt=-Infinity;
+      round++;breaths=0;restCandidateAt=-Infinity;
       restEstimated=campEstimated=false;lastCue=now;enter('breathe');
     }
     return {update: update, forceHold: forceHold, interrupt:interrupt, leaveRest:leaveRest, read: function () { return snapshot(false, []); }, options: o};

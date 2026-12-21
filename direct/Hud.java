@@ -305,7 +305,7 @@ final class Hud {
         text(sequence.results()?"Skip to results":"Back to tools",x,y,34,2*w-32,0xc0e2f2f7,false);
         return true;
     }
-    boolean campfireLive(String heart,int round,int count,String stage,float seconds,boolean visible,boolean estimated,boolean emberTide){
+    boolean campfireLive(String heart,int round,int count,String stage,float seconds,boolean visible,boolean estimated,boolean emberTide,boolean micLost,String caption){
         int last=points-1;
         boolean connected=heart!=null&&!heart.isEmpty();
         // at[] is on the JS performance clock. Only compare Android receipt
@@ -315,13 +315,17 @@ final class Hud {
         String movement=trend.read(round,stage,live?at[last]:-1,live?beats[last]:0);
         int kind=phaseIndex(stage);
         boolean meter=visible&&kind==0&&paceStep>=0&&paceAlpha>=8;
-        String key="hearth-"+handles+"-"+emberTide+(visible?"-"+round+"-"+count+"-"+stage+"-"+estimated+
+        String key="hearth-"+caption+"-"+handles+"-"+emberTide+(visible?"-"+round+"-"+count+"-"+stage+"-"+estimated+"-"+micLost+
             (meter?paceKey():"")+"-"+(kind==5?0:(int)seconds)+"-"+connected+"-"+stale+"-"+(live?at[last]:-1):"");
         if(!begin(key))return false;
         // The small upper quad is the only layer at rest. The full texture
         // is also used when the hand comes close to the right-side button.
         drawPace(false,true);
         if(!visible)return true;
+        if(!micLost&&!caption.isEmpty()){
+            rect(145,179,1391,251,30,0xd0181616);
+            text(caption,CX,215,36,1188,0xffffefda,false);
+        }
         int sand=0xffe6c6ab, ivory=0xfffff2de, rule=0x44f0d7b8;
         rect(144,17,1392,169,38,0xc71b1717);
         line(186,19,1350,19,2,0x33f0d7b8);
@@ -337,14 +341,14 @@ final class Hud {
             rect(384,149,552,155,3,0x33e6c6ab);
             rect(468-w,149,468+w,155,3,paceColor|(paceAlpha<<24));
         }
-        String label=kind==0?(emberTide?"EMBER TIDE":"SESSION"):PHASES[kind].toUpperCase(java.util.Locale.US);
+        String label=kind==0?"BREATHING":kind==2?"RETURN":kind==3?"QUIET":PHASES[kind].toUpperCase(java.util.Locale.US);
         text(label,744,57,28,330,kind==0?sand:PHASE_COLORS[kind],false);
-        String value=kind==5?(estimated?"Estimated":"Set done"):
+        String value=kind==5?(estimated?"~Set done":"Set done"):
             ((estimated&&kind>0?"~":"")+formatTimer(seconds));
         text(value,744,117,kind==5?39:54,266,ivory,false);
         if(!live){
-            text("HEART RATE",1140,57,28,360,sand,false);
-            text(!connected?"Off":stale?"Signal stale":"Waiting for pulse",
+            text(micLost?"MICROPHONE":"HEART RATE",1140,57,28,360,sand,false);
+            text(micLost?"Offline":!connected?"Off":stale?"Signal stale":"Waiting for pulse",
                 1140,114,34,406,0xffd0c7c0,false);
             return true;
         }
