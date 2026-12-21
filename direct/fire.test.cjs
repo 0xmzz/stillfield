@@ -127,12 +127,12 @@ test('quiet embers respond to a sustained recent drop, never an old baseline or 
   assert.equal(run(drop,false).before,0);
 });
 
-test('growth follows rounds and caps after the third completed set', () => {
+test('the round number cannot light unheated wood', () => {
   const fire = create(); fire.toggle(true);
   assert.equal(drive(fire, .05, ready(0), {round:1}).fireGrowth, 0);
-  assert.equal(drive(fire, .05, ready(0), {round:2}).fireGrowth, 1 / 3);
-  assert.equal(drive(fire, .05, ready(0), {round:4}).fireGrowth, 1);
-  assert.equal(drive(fire, .05, ready(0), {round:2}).fireGrowth, 1);
+  assert.equal(drive(fire, .05, ready(0), {round:2}).fireGrowth, 0);
+  assert.equal(drive(fire, .05, ready(0), {round:4}).fireGrowth, 0);
+  assert.equal(drive(fire, .05, ready(0), {round:2}).fireGrowth, 0);
 });
 
 test('a released gust latches its catch envelope at a 60Hz frame rate', () => {
@@ -158,9 +158,9 @@ test('clean quiet dims the lake, return settles without a deadline, kindling per
   const back=drive(fire,4,ready(.0004),{...quiet,returning:true});
   assert(back.fireReturn>.9 && back.fireWind<.01);
   const later=drive(fire,32,ready(.0004),{...quiet,returning:true});
-  assert(later.fireReturn>.99 && later.fireGrowth===0 && later.fireBed===warmer.fireBed);
+  assert(later.fireReturn>.99 && later.fireGrowth===warmer.fireGrowth && later.fireBed===warmer.fireBed);
   const next=drive(fire,5,ready(.01),{...puff,round:2});
-  assert(next.fireReturn<.02 && next.fireQuiet<.02 && next.fireGrowth===1/3 && next.fireBed>later.fireBed);
+  assert(next.fireReturn<.02 && next.fireQuiet<.02 && next.fireGrowth>later.fireGrowth && next.fireBed>later.fireBed);
 });
 
 test('lost input, digital zeros and speech never ignite or dim the scene',()=>{
@@ -234,4 +234,40 @@ test('rustle stops during hold, Return, digital quiet and lost input',()=>{
     const out=f.update(.01,b,{},speech);
     assert.equal(out.fireRustle,0);
   }
+});
+
+test('explicit Campfire pauses have different ember states and no synthetic heartbeat',()=>{
+  const fire=create();fire.toggle(true);
+  const quiet={ever:true,active:false,quietSeconds:12,round:1,campStage:'serene'};
+  const serene=drive(fire,1.2,ready(.0004),quiet);
+  const returnIn=drive(fire,.45,ready(.0004),{...quiet,campStage:'return',returning:true});
+  const hold=drive(fire,1.5,ready(.0004),{...quiet,campStage:'hold'});
+  assert.equal(serene.fireReturn,0);
+  assert(returnIn.fireReturn>.2 && returnIn.fireReturn<.9);
+  assert(hold.fireReturn>.4 && hold.fireReturn<.9);
+  assert(hold.fireQuiet>serene.fireQuiet*.8);
+  assert.equal(hold.fireBeat,0);
+});
+
+test('release exhale settles gently and leaves the suspended coal state behind',()=>{
+  const fire=create();fire.toggle(true);
+  const hold={ever:true,active:false,quietSeconds:16,round:1,campStage:'hold'};
+  drive(fire,.8,ready(.0004),hold);
+  const release={ever:true,active:true,strokeOnset:true,level:.9,direction:'out',directionKnown:true,
+    round:1,campStage:'release'};
+  const out=drive(fire,.55,ready(.012),release,{direction:'out',directionKnown:true});
+  assert(out.fireWind>.02 && out.fireWind<.4);
+  assert(out.fireCatch<.35);
+  const rest=drive(fire,.75,ready(.0004),{ever:true,active:false,round:1,campStage:'rest'});
+  assert(rest.fireWind<.02 && rest.fireReturn<.4 && rest.fireQuiet>.1);
+});
+
+test('full hold ignores audible input and never turns heart rate into a beat',()=>{
+  const fire=create();fire.toggle(true);
+  const b={ever:true,active:true,strokeOnset:true,level:1,direction:'out',directionKnown:true,
+    round:1,campStage:'hold'};
+  const out=drive(fire,1,ready(.041,{now:1000,heart:{bpm:140,at:1000}}),b,{direction:'out',directionKnown:true});
+  assert.equal(out.fireWind,0);
+  assert.equal(out.fireDraw,0);
+  assert.equal(out.fireBeat,0);
 });

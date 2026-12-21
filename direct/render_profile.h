@@ -1,4 +1,5 @@
 #pragma once
+#include "clarity.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -21,9 +22,7 @@ inline EyeSize chooseEyeSize(bool compact,uint32_t w,uint32_t h,uint32_t mw,uint
       double(mw)/std::max(1u,w),double(mh)/std::max(1u,h)});
     return {rounded(std::max(4u,uint32_t(w*scale)),mw),rounded(std::max(4u,uint32_t(h*scale)),mh)};
   }
-  const auto high=[](uint32_t v,uint32_t limit,uint32_t cap){
-    return std::min(limit,std::max(v,std::min({(v*106u/100u)&~3u,limit,cap})));
-  };
-  return {high(w,mw,1848),high(h,mh,1936)};
+  const auto full=CampClarity::eye(w,h,0);
+  return {rounded(uint32_t(full.w),mw),rounded(uint32_t(full.h),mh)};
 }
 }

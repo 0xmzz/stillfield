@@ -4,7 +4,7 @@ constexpr const char *SKY_FS = R"GLSL(#version 300 es
 precision highp float;
 in vec2 uv;
 layout(location=0) out vec4 C;
-uniform float t,filmMix,leftF,rightF,upF,downF,cursorX,cursorY;
+uniform float t,filmMix,leftF,rightF,upF,downF,cursorX,cursorY,cursorAlpha;
 uniform vec4 eyeQuat;
 uniform vec3 eyePos;
 uniform sampler2D noiseTex,filmTex,hudTex;
@@ -271,10 +271,12 @@ void main() {
         if(all(greaterThanEqual(at,vec2(0))) && all(lessThanEqual(at,vec2(1)))) {
             vec4 hud=texture(hudTex,at);
             rgb=rgb*(1.-hud.a)+hud.rgb;
+            vec3 beforeCursor=rgb;
             float d=length(point-vec2(cursorX,cursorY));
             rgb=mix(rgb,vec3(.015,.04,.05),1.-smoothstep(.064,.078,d));
             rgb=mix(rgb,vec3(1.,.84,.48),1.-smoothstep(.007,.015,abs(d-.048)));
             rgb+=vec3(1.)*(1.-smoothstep(.009,.019,d));
+            rgb=mix(beforeCursor,rgb,cursorAlpha);
         }
     }
     rgb=clamp(rgb,0.,1.);

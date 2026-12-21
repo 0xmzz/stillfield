@@ -9,6 +9,13 @@ disc, tone mapped and filtered for a stereo display. This field is rotated
 for the scene. It is not a time- or location-specific sky. No endorsement
 by NASA or any contributor is implied.
 
+1.61 uses a second lookup derived from the same Galactic EXR. The stored
+positions are brightness peaks in the rendered panorama. They are not a
+list of independently identified astronomical objects. The lunar phase
+and the direction of the moonlight are artistic choices. As of 1.63,
+the entire stellar field and moon are projected at optical infinity.
+No physical stellar distances are inferred.
+
 Photographic dust and glow
 ESO/S. Brunier, The Milky Way panorama (eso0932a), CC BY 4.0
 https://www.eso.org/public/images/eso0932a/

@@ -6,7 +6,7 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  var PHASES = {breathing: true, serene: true, 'return': true};
+  var PHASES = {breathing: true, serene: true, 'return': true, release: true, rest: true};
   var MAX_TRANSITIONS = 256;
   var MAX_ROUNDS = 64;
   var STALE_MS = 5000;
@@ -140,7 +140,7 @@
     function breakContinuity() {
       candidate.length = 0;
       rounds.forEach(function (set) {
-        ['breathing', 'serene', 'return'].forEach(function (phase) {
+        ['breathing', 'serene', 'return', 'release', 'rest'].forEach(function (phase) {
           set[phase].lastAt = null;
           set[phase].lastInterval = null;
         });
@@ -233,7 +233,7 @@
         }
         set = {
           breathing: blankStat(), serene: blankStat(), 'return': blankStat(),
-          returnInhale: blankStat(), finalHold: blankStat()
+          returnInhale: blankStat(), finalHold: blankStat(), release: blankStat(), rest: blankStat()
         };
         rounds.set(interval.round, set);
         rangeStats.set(interval.round, blankRange());
@@ -295,7 +295,8 @@
       latestSample = {at: atMs, bpm: bpm, phase: interval.phase, intervalId: interval.id};
       var wasBreak = traceBreak || (rangePrev && atMs-rangePrev.at>2500);
       var elapsed = (atMs - traceOrigin) / 1000;
-      var kind = interval.finalHold ? 3 : interval.phase === 'return' ? 2 : interval.phase === 'serene' ? 1 : 0;
+      var kind = interval.phase === 'rest' ? 5 : interval.phase === 'release' ? 4 :
+        interval.finalHold ? 3 : interval.phase === 'return' ? 2 : interval.phase === 'serene' ? 1 : 0;
       traceRows = compressTrace(traceRows.concat([[seconds(elapsed), bpm, interval.round, kind, wasBreak ? 1 : 0]]));
       traceBreak = false;
       rangePrev = {at: atMs, bpm: bpm, round: interval.round, id: interval.id};
@@ -303,7 +304,7 @@
       return true;
     }
 
-    function live(nowMs) {
+    function live(nowMs, splitReturn) {
       if (!latestSample || !validTime(nowMs) || nowMs < latestSample.at ||
           nowMs - latestSample.at >= STALE_MS) return null;
       // A frame can announce a new phase before the next BLE sample arrives.
@@ -311,13 +312,14 @@
       var current = phaseFor(transitions, latestFrame);
       if (!current || !current.key || current.id !== latestSample.intervalId) return null;
       var set = rounds.get(current.round);
-      var stat = set && set[current.phase];
+      var stat = !splitReturn ? set && set[current.phase] : set && (current.finalHold ? set.finalHold :
+        current.phase === 'return' ? set.returnInhale : set[current.phase]);
       if (!stat || !stat.count) return null;
       return {
         bpm: latestSample.bpm,
         delta: baseline === null ? null : latestSample.bpm - baseline,
         at: latestSample.at,
-        phase: latestSample.phase,
+        phase: splitReturn && current.finalHold ? 'hold' : latestSample.phase,
         min: stat.min,
         max: stat.max,
         count: stat.count,
@@ -365,7 +367,9 @@
           finalHold: statView(set.finalHold, baseline),
           range: rangeView(round, common)
         };
-        if (view.breathing || view.serene || view['return']) sets.push(view);
+        if (set.release.count) view.release=statView(set.release, baseline);
+        if (set.rest.count) view.rest=statView(set.rest, baseline);
+        if (view.breathing || view.serene || view['return'] || view.release || view.rest) sets.push(view);
       });
       return sets.length ? {baseline: baseline, bands: common, sets: sets} : null;
     }

@@ -19,6 +19,7 @@ final class SongPlayer implements Runnable {
     private volatile long lastResponse;
     private volatile boolean campEnabled;
     private volatile float campWind,campHeat,campCatch,campDusk,campPan;
+    private volatile String campStage="breathing";
     private volatile long lastCamp;
     private volatile boolean surfEnabled;
     private volatile long lastSurf;
@@ -33,7 +34,7 @@ final class SongPlayer implements Runnable {
     void allow(boolean value){
         allowed=value;
         if(!value){wanted=0;advancing=0;responseEnergy=responseRate=responseDepth=responseBloom=0;lastResponse=0;
-            campEnabled=false;campWind=campHeat=campCatch=campDusk=campPan=0;lastCamp=0;
+            campEnabled=false;campWind=campHeat=campCatch=campDusk=campPan=0;campStage="breathing";lastCamp=0;
             surfEnabled=false;lastSurf=0;}
         synchronized(wake){wake.notifyAll();}
     }
@@ -53,11 +54,16 @@ final class SongPlayer implements Runnable {
         camp(enabled,wind,heat,catchLight,0,0);
     }
     void camp(boolean enabled,float wind,float heat,float catchLight,float dusk,float pan){
+        camp(enabled,wind,heat,catchLight,dusk,pan,"breathing");
+    }
+    /** Update Campfire's continuous phase treatment without restarting audio. */
+    void camp(boolean enabled,float wind,float heat,float catchLight,float dusk,float pan,String stage){
         if(closed||!allowed||reflectionWanted)return;
         if(!enabled&&!campEnabled)return;
         boolean rising=enabled&&(!campEnabled||SystemClock.elapsedRealtime()-lastCamp>=250);
         campEnabled=enabled;campWind=bound(wind);campHeat=bound(heat);campCatch=bound(catchLight);
         campDusk=bound(dusk);campPan=Math.max(-1,Math.min(1,Float.isFinite(pan)?pan:0));
+        campStage=stage==null?"breathing":stage;
         lastCamp=SystemClock.elapsedRealtime();
         if(rising)synchronized(wake){wake.notifyAll();}
     }
@@ -124,7 +130,7 @@ final class SongPlayer implements Runnable {
                         responseFresh?responseDepth:0,responseFresh?responseBloom:0);
                 boolean campFresh=allowed && lastCamp!=0 && now-lastCamp<300;
                 mixer.camp(campFresh&&campEnabled,campFresh?campWind:0,campFresh?campHeat:0,campFresh?campCatch:0,
-                        campFresh?campDusk:0,campFresh?campPan:0);
+                        campFresh?campDusk:0,campFresh?campPan:0,campFresh?campStage:"breathing");
                 boolean surfFresh=allowed && surfEnabled && lastSurf!=0 && now-lastSurf<900;
                 mixer.surf(surfFresh);
                 if(reflectionWanted){
@@ -218,7 +224,7 @@ final class SongPlayer implements Runnable {
                 if(position!=head){
                     progress=SystemClock.elapsedRealtime();head=position;
                     if(cue==wanted&&cue!=0&&allowed){
-                        if(advancing!=cue)Log.i(TAG,"Wave playback moving Â· "+cue+(headphones?" Â· headphones":" Â· speakers"));
+                        if(advancing!=cue)Log.i(TAG,"Wave playback moving · "+cue+(headphones?" · headphones":" · speakers"));
                         lastProgress=progress;advancing=cue;
                     }
                 }else if(SystemClock.elapsedRealtime()-progress>800)throw new IllegalStateException("Playback stalled");

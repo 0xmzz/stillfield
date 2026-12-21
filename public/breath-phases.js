@@ -425,7 +425,9 @@
           if (seg.below === null) { seg.below = t; seg.endLevel = level; seg.relative = level >= off; }
           if (t - seg.end >= o.hang) {
             var endedSegment=seg; close(seg); events.ended = true; events.label = endedSegment.label || null;
-            events.endedKnown=!!endedSegment.directionKnown; seg = null;
+            events.endedKnown=!!endedSegment.directionKnown;
+            if(o.direct)events.endedDuration=Math.max(0,endedSegment.end-endedSegment.start);
+            seg = null;
           }
         }
         if (seg && !seg.confirmed && seg.end - seg.start >= seg.confirmAfter) {

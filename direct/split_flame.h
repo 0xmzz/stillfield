@@ -10,6 +10,8 @@ struct SplitFlame {
     int length=0;
     GLint slices=-1,roots=-1,lamps=-1,hasWood=-1,feet=-1,hearthFeet=-1;
     float frame[3][4]={},shape[3][4]={},lights[3][4]={},sites[3][4]={};
+    GLint leanLoc=-1;
+    float lean[3]={};
     float stamp=-1;
     bool enabled=false;
     static unsigned word(int index){
@@ -50,6 +52,7 @@ struct SplitFlame {
         glUseProgram(pit);
         slices=glGetUniformLocation(pit,"slices[0]");
         roots=glGetUniformLocation(pit,"rootSize[0]");
+        leanLoc=glGetUniformLocation(pit,"columnLean");
         feet=glGetUniformLocation(pit,"fireFeet[0]");
         glUniform1i(glGetUniformLocation(pit,"flameFilm"),15);
         // The rock material also uses unit 10 during its own, earlier pass.
@@ -82,6 +85,9 @@ struct SplitFlame {
         stamp=s.liveSeconds;
         auto sat=[](float x){return std::clamp(x,0.f,1.f);};
         const float t=std::max(0.f,stamp);
+        // A shared cross-draft pulls the tips together. Offsets and lags
+        // are in hearth space so a stereo pair sees one moving column.
+        const float draft=.172f*drift(.54f*t,1001)+.084f*drift(1.47f*t,1107);
         for(int k=0;k<3;k++){
             std::memcpy(sites[k],wood.roots[k],sizeof sites[k]);
             const float x=sites[k][0];
@@ -108,23 +114,31 @@ struct SplitFlame {
             const float jet=std::hypot(s.air[2],s.air[3]);
             // A gust can leave a bright coal without a single open flame.
             // Each photographed layer and lamp must earn its own ignition.
-            const float alight=Combustion::ease(gas*4.8f);
+            const float alight=Combustion::ease(gas*3.86f);
             const float fed=alight*sat(.28f+.24f*s.fuel[0]+.25f*thermal(0)+.45f*gas+.09f*s.fire[1]+.16f*s.fire[2]);
             const float energy=fed*(1.f-s.coalFade)*(1.f-kill);
             const float q=sat(.37f*gas+.44f*s.fuel[0]+.39f*thermal(0)+.24f*s.fire[2]+.08f*s.drawIn)*(.36f+.64f*alight);
             const float draw=drift(t*.76f,97*k+81);
             const float flick=drift(t*1.94f,47*k+383);
-            const float lift=1.f+.136f*draw+.042f*flick;
-            const float h=lift*(routed?(k==1?1.005f:.715f):(k==1?.815f:k==0?.606f:.73f))*(.29f+.76f*q+.084f*s.fire[2])*
-                          (1.f-.87f*s.coalFade)*(1.f-.72f*kill)*(1.f-.38f*jet);
-            const float w=(routed?(k==1?.621f:.323f):(k==1?.446f:.319f))*(.54f+.46f*q)*(1.f-.44f*kill)*(1.f-.062f*draw);
-            const float burning=plume?(k==1?1.36f+.13f*draw:(k==0?.66f:.82f)+.36f*draw+.075f*flick):(k==1?1.26f:1.04f);
-            const float power=burning*energy*(.79f+.21f*q);
+            // Each tongue has its own slower feed cycle. Leave holes across
+            // the front log, even when the centre is burning vigorously.
+            const float feed=Combustion::ease(.59f+.52f*drift(t*.68f,217*k+24)+.17f*flick);
+            const float twig=k==0?wood.starterFuel*(1.f-s.fuel[0]):0.f;
+            const float fringe=k==1?.79f+.21f*feed:.35f+.65f*feed;
+            lean[k]=(draft+.085f*draw-.51f*x)*(.58f+.42f*q)*(1.f-.72f*kill);
+            const float lift=(1.f+.142f*draw+.051f*flick)*(.74f+.26f*fringe);
+            const float h=lift*(routed?(k==1?1.23f:.858f):(k==1?.954f:k==0?.788f:.86f))*(.31f+.73f*q+.061f*s.fire[2])*
+                          (1.f-.78f*s.coalFade)*(1.f-.72f*kill)*(1.f-.38f*jet);
+            const float w=(routed?(k==1?.648f:.358f):(k==1?.462f:.341f))*(.56f+.44f*q)*(1.f-.44f*kill)*(1.f-.103f*draw);
+            const float burning=plume?(k==1?1.58f+.16f*draw:(k==0?.83f:1.07f)+.27f*draw+.075f*flick):(k==1?1.36f:1.09f);
+            // A small exposed starter reads as a distinct yellow flame
+            // against fresh wood. Its light expires with the same fuel.
+            const float power=energy*((.74f+.26f*q)*burning*fringe+.94f*twig);
             frame[k][0]=float(a);frame[k][1]=float(b);frame[k][2]=blend;frame[k][3]=power;
             shape[k][0]=w;shape[k][1]=h;shape[k][2]=.70f+.39f*focus;shape[k][3]=routed?2.f:1.f;
             const float rise=h*std::max(.03f,m[1]-(routed?.122f:0.f)), deflect=rise*shape[k][2];
             const float driftX=w*m[0]+.99f*(s.campFacing[1]*s.air[2]-s.campFacing[0]*s.air[3])*deflect;
-            lights[k][0]=x+driftX*s.campFacing[1]+s.air[2]*deflect;
+            lights[k][0]=x+driftX*s.campFacing[1]+s.air[2]*deflect+.67f*rise*lean[k];
             lights[k][1]=sites[k][1]+rise;
             lights[k][2]=sites[k][2]-driftX*s.campFacing[0]+s.air[3]*deflect;
             lights[k][3]=power*m[2];
@@ -141,6 +155,7 @@ struct SplitFlame {
         const float zero[12]={};
         if(strips){glActiveTexture(GL_TEXTURE15);glBindTexture(GL_TEXTURE_2D_ARRAY,strips);}
         if(plume){glActiveTexture(GL_TEXTURE10);glBindTexture(GL_TEXTURE_2D_ARRAY,plume);}
+        glUniform3fv(leanLoc,1,(enabled&&use)?lean:zero);
         glUniform4fv(slices,3,(enabled&&use)?frame[0]:zero);
         glUniform4fv(roots,3,(enabled&&use)?shape[0]:zero);
         glUniform4fv(feet,3,(enabled&&use)?sites[0]:zero);

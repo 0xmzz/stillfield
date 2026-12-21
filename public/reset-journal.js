@@ -108,6 +108,17 @@
       persist(state, record);
       return record.id;
     }
+    // Save a completed Campfire set into the same open record. Finishing
+    // normally replaces this snapshot. No duplicate session or raw signal.
+    function checkpoint(id, result) {
+      var state=readStored(), record=byId(state,id);
+      if(!record || record.status!=='running' || instanceActiveId!==id ||
+         record.owner!==tabId || record.options.mode!=='breathe' || !result ||
+         !result.timing?.breath?.sets?.some(function(s){return s.completed;}))return false;
+      record.checkpointAt=Date.now();
+      record.result={stage:'rest',elapsed:Math.max(0,result.elapsed),timing:clone(result.timing)};
+      return persist(state,record);
+    }
     function finish(id, result) {
       result = result || {};
       var state = readStored(), record = byId(state, id);
@@ -115,6 +126,7 @@
       if (record.status !== 'running' || instanceActiveId !== id) { var stale = new Error('Reset record is no longer active in this tab.'); stale.code = 'STALE'; throw stale; }
       if (statuses.indexOf(result.status) < 0) { var bad = new Error('Reset status is invalid.'); bad.code = 'STATUS'; throw bad; }
       var elapsed = finite(result.elapsed) ? Math.max(0, result.elapsed) : 0;
+      delete record.checkpointAt;
       record.status = result.status; record.finishedAt = Date.now();
       record.result = {stage: text(result.stage, 48), elapsed: elapsed, timing: clone(result.timing || null), reason: text(result.reason, 160)};
       record.owner = record.owner || tabId;
@@ -153,7 +165,15 @@
       return clone(record);
     }
     function history() {
-      return readStored().records.map(clone).sort(function (a, b) { return b.startedAt - a.startedAt || a.id.localeCompare(b.id); });
+      return readStored().records.map(function(r){
+        // A new instance can show the last intact set after process loss.
+        // Leave storage and any still-running owner untouched.
+        var copy=clone(r);
+        if(copy.status==='running' && finite(copy.checkpointAt) && copy.id!==instanceActiveId){
+          copy.status='interrupted';copy.finishedAt=copy.checkpointAt;
+        }
+        return copy;
+      }).sort(function (a, b) { return b.startedAt - a.startedAt || a.id.localeCompare(b.id); });
     }
     // Descriptive personal counts only. Avoid pooling different playback conditions.
     function compare(options) {
@@ -177,7 +197,7 @@
         records: state.records.map(clone).sort(function (a, b) { return b.startedAt - a.startedAt || a.id.localeCompare(b.id); }),
         storageAvailable: storageAvailable};
     }
-    return {start:start, finish:finish, mark:mark, rate:rate, history:history, refresh:refresh, compare:compare,
+    return {start:start, finish:finish, checkpoint:checkpoint, mark:mark, rate:rate, history:history, refresh:refresh, compare:compare,
       storageAvailable:function () { return storageAvailable; }};
   }
   return function (options) { return createJournal(options); };

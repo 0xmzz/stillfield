@@ -136,7 +136,8 @@ def build() -> None:
         for name in ("fire1.pcm", "fire2.pcm", "surf154.pcm", "fire-sources.txt",
                      "surf154-sources.txt", "sky152-sources.txt", "pit144-sources.txt",
                      "wood147-sources.txt", "wood149-sources.txt", "split147-sources.txt",
-                     "flame147-sources.txt", "plume148-sources.txt", "camp-motion-sources.txt"):
+                     "flame147-sources.txt", "plume148-sources.txt", "camp-motion-sources.txt",
+                     "coast156-sources.txt"):
             source = required_file(name, HERE / name)
             if name.endswith(".pcm") and (source.stat().st_size % 4 or source.stat().st_size < 96000 * 8):
                 fail(f"Invalid campfire audio {source}.")

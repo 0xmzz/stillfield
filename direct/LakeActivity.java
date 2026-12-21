@@ -24,9 +24,11 @@ public final class LakeActivity extends Activity {
     private static final int MIC=85,HOME=0,TOOLS=1,MIX=2,LOG=3;
     private static final int NEARBY=86,BAND=4,PICK=5,REPORT=6;
     private static final int CHECK_INTRO=7,CHECK_RESULT=8,CHART=9,SKIES=10,WORLDS=11;
-    private static final String[] WORLDS_LABEL={"Journey","Dissolution","Transcendence","Revelation","Original lake","Campfire"};
+    private static final String[] WORLDS_LABEL={"Journey","Dissolution","Transcendence","Revelation","Original lake","Campfire","Ember Tide"};
     private static final int CAMP=5;
+    private static final int TIDE=6;
     private volatile boolean campActive;
+    private boolean emberTide=true;
     private final FireTrace fireTrace=new FireTrace();
     private boolean micLost;
     private int worldChoice;
@@ -66,6 +68,7 @@ public final class LakeActivity extends Activity {
     private int campRound=1,campCount=0;
     private String campPhase="breathing";
     private float campPhaseTime=0;
+    private boolean campEstimated;
     private int screen=HOME,display,lastNight=-1;
     private long grantedAt=0,lastPress=0,lastPaint=0;
     private long resetArmedAt=0;
@@ -81,6 +84,7 @@ public final class LakeActivity extends Activity {
     private native void skiesXR(int introMs);
     private native void sereneXR(int clip,int durationMs);
     private native void worldXR(int mode);
+    private native void emberTideXR(boolean enabled);
     private native float responseXR(float opening,float flow,float pulse,float energy,float rate,float depth,float bloom,
                                    float wind,float heat,float ignition,float growth,float bed,float dusk,float glow,
                                    float drawIn,float soft,float rustle,float fade,float beat,long[] trace);
@@ -108,7 +112,7 @@ public final class LakeActivity extends Activity {
         prefs.edit().putBoolean("sound",sound).putBoolean("phones",phones).putBoolean("single",single)
             .putBoolean("reverseSpeakers",reverseSpeakers).putBoolean("reversePhones",reversePhones)
             .putBoolean("guide",guide).putBoolean("mixedCheck",mixedCheck).putInt("display",display)
-            .putInt("worldChoice",worldChoice).apply();
+            .putInt("worldChoice",worldChoice).putBoolean("emberTide",emberTide).apply();
     }
     private boolean reversed(){return phones?reversePhones:reverseSpeakers;}
     private void reverse(boolean enabled){
@@ -117,7 +121,7 @@ public final class LakeActivity extends Activity {
     private String options(){
         return "{\"sound\":"+(preview||sound)+",\"headphones\":"+phones+",\"hear\":\""+(single?"single":"both")+
             "\",\"reverseDirections\":"+(reversed()&&!single)+",\"calibrating\":"+calibration+
-            ",\"usbCheck\":"+(calibration&&usbCheck)+",\"campfire\":"+campActive+
+            ",\"usbCheck\":"+(calibration&&usbCheck)+",\"campfire\":"+campActive+",\"emberTide\":"+(campActive&&emberTide)+
             ",\"mouth\":"+(!mixedCheck)+",\"guide\":"+guide+
             ",\"heart\":"+(!preview&&!calibration&&withHeart())+",\"handsFree\":"+(!preview&&!calibration)+"}";
     }
@@ -196,7 +200,8 @@ public final class LakeActivity extends Activity {
         // Start this upgrade by the fire. Remember any later choice as usual.
         if(!prefs.getBoolean("campIntroduced",false))
             prefs.edit().putInt("worldChoice",CAMP).putBoolean("campIntroduced",true).apply();
-        worldChoice=Math.max(0,Math.min(WORLDS_LABEL.length-1,prefs.getInt("worldChoice",CAMP)));
+        worldChoice=Math.max(0,Math.min(CAMP,prefs.getInt("worldChoice",CAMP)));
+        emberTide=prefs.getBoolean("emberTide",true);
         mixedCheck=prefs.getBoolean("mixedCheck",false);
         reverseSpeakers=prefs.getBoolean("reverseSpeakers",false);
         reversePhones=prefs.getBoolean("reversePhones",false);
@@ -214,7 +219,7 @@ public final class LakeActivity extends Activity {
             started=beginXR(image,hud.bitmap);
             if(image!=null)image.recycle();
             if(!started){failed("Could not start the renderer");return;}
-            if(worldChoice==CAMP)worldXR(CAMP);
+            if(worldChoice==CAMP){emberTideXR(emberTide);worldXR(CAMP);}
             songs=new SongPlayer(this);
             micPolicy=new MicPolicy(this,ui);
             if(Build.VERSION.SDK_INT>=31 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)){
@@ -435,20 +440,20 @@ public final class LakeActivity extends Activity {
         hud.clearTrace();
     }
     private boolean bandMenu(){
-        if(heart==null)return hud.choices("Heart rate unavailable","You can still use the lake without a sensor","Back to lake","");
+        if(heart==null)return hud.choices("Heart rate unavailable","You can continue without a sensor","Back","");
         if(screen==PICK){
-            String[] options={"Back to lake",heart.scanning()?"Stop search":"Search again","","","",""};
+            String[] options={"Back",heart.scanning()?"Stop search":"Search again","","","",""};
             String[] seen=heart.choices();
             for(int j=0;j<Math.min(4,seen.length);j++)options[j+2]=seen[j];
-            return hud.choices(seen.length>0?"Choose your band":heart.scanning()?"Finding WHOOP…":heart.status(),
-                seen.length>0?"Aim the ring at your band, then pinch or tap the trigger":
-                "On your phone   ·   WHOOP app → Device Settings → HR Broadcast",options);
+            return hud.choices(seen.length>0?"Choose a sensor":heart.scanning()?"Finding heart sensors…":heart.status(),
+                seen.length>0?"Choose one chest strap, watch or band. Pinch or tap the trigger.":
+                "Wear your strap or turn on Bluetooth heart rate broadcast.",options);
         }
-        String title=nearbyPending?"Allow nearby devices":nearbyDenied?"Nearby access off":"WHOOP   ·   "+heart.status();
+        String title=nearbyPending?"Allow nearby devices":nearbyDenied?"Nearby access off":"Heart rate   ·   "+heart.status();
         String hint=nearbyDenied?"Allow Nearby devices in app permissions to connect":
-            heart.status().endsWith(" bpm")?"Live   ·   Go to the lake to start   ·   Phase summaries stay on this headset":
-            "WHOOP app   ·   Device Settings   ·   Turn on HR Broadcast";
-        return hud.choices(title,hint,"Back to lake",nearbyDenied?"Allow nearby devices":"Find band",withHeart()?"Reconnect":"",withHeart()?"Forget band":"");
+            heart.status().endsWith(" bpm")?"Live   ·   Choose Back to return   ·   Readings stay on this headset":
+            "Wear your strap or enable HR Broadcast on your watch or band.";
+        return hud.choices(title,hint,"Back",nearbyDenied?"Allow nearby devices":"Find sensor",withHeart()?"Reconnect":"",withHeart()?"Forget sensor":"");
     }
     private void bandTap(int i){
         if(screen==BAND){
@@ -579,7 +584,7 @@ public final class LakeActivity extends Activity {
                 // Feed both renderers before the slower text/bitmap refresh.
                 if(songs!=null){
                     songs.camp(campActive&&b.optBoolean("campfire")&&!lost,wind,heat,ignition,
-                               number(b,"fireQuiet"),impactPan);
+                               number(b,"fireQuiet"),impactPan,b.optString("campPhase","breathing"));
                     // Shore ambience follows the visible Campfire world even
                     // when the microphone phase is temporarily unavailable.
                     songs.surf(campActive&&b.optBoolean("campfire"));
@@ -607,11 +612,12 @@ public final class LakeActivity extends Activity {
                     campCount=b.optInt("count",0);
                     campPhase=b.optString("campPhase","breathing");
                     campPhaseTime=(float)b.optDouble("campSeconds",0);
+                    campEstimated=b.optBoolean("campEstimated");
                     if(tracked&&!heard&&!preview&&!calibration&&foreground&&focused)worldXR(worldChoice);
                     heard|=tracked;quickOpen=quickOpen&&opening&&!heard;
                     setFilm(b);
                     micLost=lost;
-                    hud.guide(campActive?null:pace,!preview,calibration);
+                    hud.guide(pace,!preview,calibration);
                     targets=!campActive&&b.optBoolean("targets")&&screen==HOME&&!preview&&!calibration;
                     canCorrect=eligible&&targets;
                     hud.corrections(targets,canCorrect,accepted,note);
@@ -651,37 +657,38 @@ public final class LakeActivity extends Activity {
             reversed()&&!single?"Undo flip":"Flip in / out",single?"One sound":"In and out","Preview waves","Back",
             guide?"Breath bar · On":"Breath bar · Off",mixedCheck?"Nose + mouth":"Mouth only");
         else if(screen==WORLDS)changed=hud.choices("Breathing worlds",
-            "Now   ·   "+WORLDS_LABEL[worldChoice]+"      /      Campfire stays through quiet moments",
+            "Now   ·   "+(worldChoice==CAMP&&emberTide?"Ember Tide":WORLDS_LABEL[worldChoice])+
+            (campActive?"      /      Both fires keep your set going":""),
             "Back",WORLDS_LABEL[0],WORLDS_LABEL[1],WORLDS_LABEL[2],WORLDS_LABEL[3],WORLDS_LABEL[4],
-            WORLDS_LABEL[CAMP],"Recenter");
+            WORLDS_LABEL[CAMP],WORLDS_LABEL[TIDE]);
         else if(screen==TOOLS){
             if(active&&!calibration)changed=hud.choices("Session",campActive?
-                "Aim a gentle puff   ·   Let the fire settle   ·   Breathe at your own pace":
+                "Breathe naturally   ·   A soft exhale moves the fire   ·   Rest as long as you like":
                 "End session opens your chart","Continue","End session",
                 "Light · "+DISPLAYS[display],"Recenter",campActive?(campTracker?"Hide tracker":"Show tracker"):(show?"Hide numbers":"Show numbers"),"Worlds",
-                withHeart()?"WHOOP · "+heart.status():"Connect WHOOP","Save and open tools");
+                withHeart()?"Heart rate · "+heart.status():"Connect heart rate","Save and open tools");
             else changed=hud.choices("Stillfield",resetStatus.isEmpty()?
                 "Tap to choose   ·   Hold the mic check to reset tap learning":resetStatus,
                 "Back","Preview skies","Light · "+DISPLAYS[display],
                 "Audio and tracking",mixedCheck?"Nose + mouth check":"Mouth check","History",
-                withHeart()?"WHOOP · "+heart.status():"Connect WHOOP","Session charts");
+                withHeart()?"Heart rate · "+heart.status():"Connect heart rate","Session charts");
             if(changed&&campActive&&active&&!calibration)hud.campSound(sound);
         }else if(welcome){
-            String label=withHeart()?"WHOOP":"Connect WHOOP";
-            String detail=withHeart()?heart.status():"Optional heart rate";
+            String label=withHeart()?"Heart rate":"Connect sensor";
+            String detail=withHeart()?heart.status():"Heart rate · Bluetooth";
             changed=hud.welcome(active?top:"Pinch to begin",active?sub:
                 note.isEmpty()?"Point with either hand and pinch to choose":note,label,detail,active);
         }else if(active){
             changed=campActive&&!micLost&&!stopping?hud.campfireLive(withHeart()?heart.status():"",campRound,campCount,
-                    campPhase,campPhaseTime,campTracker):
+                    campPhase,campPhaseTime,campTracker,campEstimated,emberTide):
                 hud.live(stopping?"Finishing…":top,stopping?"":sub,
                 calibration&&!stopping?(usbCheck?"PC check   ·   Follow the cues":"Mic check   ·   Follow the cues"):
-                !preview&&!stopping&&withHeart()?"WHOOP   ·   "+heart.status():"",show||preview||calibration||stopping||micLost);
+                !preview&&!stopping&&withHeart()?"Heart rate   ·   "+heart.status():"",show||preview||calibration||stopping||micLost);
         }else{
             changed=hud.idle(!ready?"Preparing sound…":pending?"Allow microphone access":grant?"Returning to the lake":
                 "Pinch or press the trigger to begin",note.isEmpty()?
                 (sound?"":"Sound off    ·    ")+"Point at Tools and hold a pinch":note,
-                ready&&!pending&&!grant?(sound?"Deep Waves   ·   ":"")+(withHeart()?"WHOOP   ·   "+heart.status()+"   ·   ":"")+"Mic starts on tap   ·   On this headset only":"");
+                ready&&!pending&&!grant?(sound?"Deep Waves   ·   ":"")+(withHeart()?"Heart rate   ·   "+heart.status()+"   ·   ":"")+"Mic starts on tap   ·   On this headset only":"");
         }
         int mode=night();
         if(changed||mode!=lastNight)
@@ -691,6 +698,15 @@ public final class LakeActivity extends Activity {
         lastNight=mode;
     }
     private void chooseWorld(int choice){
+        // Campfire and Ember Tide share one live journey. Switching style
+        // keeps breath counters, correction state, audio and phase timing.
+        if(choice==CAMP||choice==TIDE){
+            emberTide=choice==TIDE;
+            choice=CAMP;
+            if(active&&!calibration&&!preview&&campActive){
+                emberTideXR(emberTide);save();screen=HOME;hud.invalidate();redraw();return;
+            }
+        }
         boolean wasCamp=campActive;
         worldChoice=choice;
         screen=HOME;
@@ -702,6 +718,7 @@ public final class LakeActivity extends Activity {
                 clearCorrections();hud.guide(null,true,false);
                 if(campActive)stopSetFilm();
                 else {songs.camp(false,0,0,0);songs.surf(false);}
+                if(campActive)emberTideXR(emberTide);
                 js("window.engine.campfire("+campActive+")");
             }
             worldXR(heard||campActive?choice:-1);
@@ -719,10 +736,11 @@ public final class LakeActivity extends Activity {
         }
         campActive=!preview&&!calibration&&worldChoice==CAMP;
         active=true;stopping=false;show=!campActive;grant=false;heard=false;quickOpen=!campActive;micLost=false;
+        if(campActive)emberTideXR(emberTide);
         worldXR(campActive?CAMP:-1);
         stopSetFilm();lastFilmSerial=0;
         clearCorrections();
-        campRound=1;campCount=0;campPhase="breathing";campPhaseTime=0;
+        campRound=1;campCount=0;campPhase="breathing";campPhaseTime=0;campEstimated=false;
         hud.clearTrace();hud.guide(null,!preview,calibration);
         songs.select(phones);
         songs.allow(preview||(sound&&!calibration));
@@ -875,7 +893,6 @@ public final class LakeActivity extends Activity {
         if(screen==WORLDS){
             if(i==0){screen=TOOLS;redraw();return;}
             if(i>=1&&i<=WORLDS_LABEL.length){chooseWorld(i-1);return;}
-            else if(i==7){centerXR();screen=HOME;}
             save();hud.invalidate();redraw();return;
         }
         if(screen==BAND||screen==PICK){bandTap(i);return;}

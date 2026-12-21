@@ -70,6 +70,6 @@ public final class SurfCheck {
         clock.presentAt(52_100_000_000L,0);
         clock.render(0,chunk);
         if(Math.abs(chunk[1]-.35*source[41*48000+1])>3)throw new AssertionError("jump without fade");
-        System.out.printf("PASS 64s shore loop Â· input seam %.5f Â· mixed RMS %.5f Â· peak %d%n",seam,level,peak);
+        System.out.printf("PASS 64s shore loop · input seam %.5f · mixed RMS %.5f · peak %d%n",seam,level,peak);
     }
 }

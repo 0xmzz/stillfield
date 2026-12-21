@@ -7,6 +7,9 @@ final class WaveMixer {
     // The feature stream already has attack/release smoothing. Interpolate
     // between audio buffers without leaving a long tail after input loss.
     private static final double GLIDE=1-Math.exp(-1.0/(RATE*.028));
+    // The gust must track a puff immediately. The world around it dissolves
+    // between phases more slowly, over roughly one second to 95% of target.
+    private static final double SCENE_GLIDE=1-Math.exp(-1.0/(RATE*.34));
     private static final int ATTACK=3*RATE, RELEASE=3*RATE/2, MORPH=5*RATE/2;
     private boolean headphones;
     private int requested, ramp, length, morph;
@@ -16,6 +19,10 @@ final class WaveMixer {
     private double responseTarget, responseLevel, responseRate, responseDepth, toneColor, responseBloomTarget, responseBloom;
     private double campTarget, campLevel, campWind, campHeat, campDusk, campPan;
     private double campCatchTarget, campCatch, campCatchInput, fireTick;
+    // Phase shaping stays in the mixer so the scene can change continuously
+    // without retriggering a track or manufacturing a heartbeat cue.
+    private double stageQuiet,stageQuietTarget,stageSnap,stageSnapTarget;
+    private double stageShore,stageShoreTarget,stageFire,stageFireTarget;
     private double surfTarget, surfLevel, surfL, surfR;
     // SongPlayer anchors the audio cursor to a predicted presentation time
     // on the same monotonic clock as the native spark shader.
@@ -149,7 +156,9 @@ final class WaveMixer {
         if(campLevel<.0005&&campTarget==0)return;
         campBalance+=(campPan-campBalance)*GLIDE;
         airSpeed+=(campWind-airSpeed)*GLIDE;
-        coalDark+=(campDusk-coalDark)*GLIDE;
+        // Stage quieting gently exposes coals without freezing the recorded
+        // shoreline or introducing a beat.
+        coalDark+=(Math.max(campDusk,stageQuiet*.22)-coalDark)*GLIDE;
         woodHeat+=(campHeat-woodHeat)*GLIDE;
         ashClip.next();logClip.next();
         double source=woodNoise();
@@ -164,26 +173,26 @@ final class WaveMixer {
             break;
         }
         if(woodNoise()>1.-2*(1.9+3.1*hot+5.6*campCatch)/RATE){
-            crackle=.052+.044*woodNoise()+.047*campCatch;snapPan=.49*woodNoise();
+            crackle=(.052+.044*woodNoise()+.047*campCatch)*stageSnap;snapPan=.49*woodNoise();
         }
         previous=grain;grain+=.66*(woodNoise()-grain);
-        double tick=(grain-.55*previous)*(crackle+.015*fireTick);
+        double tick=(grain-.55*previous)*(crackle+.015*fireTick*stageSnap);
         // A short, zero-mean resin snap and a smaller follow-up splinter.
         double pop=(grain-.86*previous+.28*puff)*burst*
-                   (.107+.062*hot+.083*airSpeed+.049*campCatch)*(1.-.78*coalDark);
+                   (.107+.062*hot+.083*airSpeed+.049*campCatch)*(1.-.78*coalDark)*stageSnap;
         crackle*=.9938;
         double fireBody=(.12+.057*hot+.13*campCatch)*rumble;
-        double rush=(.29*airSpeed+.13*campCatch+.105*fireTick)*puff;
+        double rush=(.29*airSpeed+.13*campCatch+.105*fireTick)*puff*stageSnap;
         double stereo=campBalance*(.50*airSpeed+.28*campCatch);
         double night=1-.50*coalDark;
-        double burn=(.67+.12*hot+.17*campCatch)*night;
+        double burn=(.67+.12*hot+.17*campCatch)*night*stageFire;
         double ash=.44+.10*coalDark+.10*campCatch;
         double left=logClip.l*burn+ashClip.l*ash+fireBody*night+
                 (rush+.22*ashClip.l*airSpeed)*(1-stereo)+tick*(1-snapPan)+pop*(1-burstPan);
         double right=logClip.r*burn+ashClip.r*ash+fireBody*night+
                 (rush+.22*ashClip.r*airSpeed)*(1+stereo)+tick*(1+snapPan)+pop*(1+burstPan);
         // Leave space for the surf without increasing speaker spill into the mic.
-        double fireGain=campLevel*(headphones?1:.69);
+        double fireGain=campLevel*(headphones?1:.69)*stageFire;
         fireL=fireGain*leftFire.process(left,headphones);
         fireR=fireGain*rightFire.process(right,headphones);
     }
@@ -193,7 +202,7 @@ final class WaveMixer {
         double l=surfClip.channel(0),r=surfClip.channel(1);surfClip.advance();
         // Keep the speaker route away from the breath-sensitive upper band.
         // Quieter surf within the sheltered cove. Keep all recorded onsets.
-        double gain=headphones?.35:.38;
+        double gain=(headphones?.35:.38)*stageShore;
         surfL=surfLevel*gain*(headphones?l:leftSurf.process(l,false));
         surfR=surfLevel*gain*(headphones?r:rightSurf.process(r,false));
         // A resin snap can coincide with a wave. Soften just those combined
@@ -217,7 +226,7 @@ final class WaveMixer {
         {220,277,330}, {196,262,330}, {174,233,349}
     };
 
-    WaveMixer(boolean phones){headphones=phones;}
+    WaveMixer(boolean phones){headphones=phones;reset();}
     void setHeadphones(boolean value){headphones=value;}
     /** Optional captured fire beds. The procedural bed remains the fallback. */
     void setFireSamples(short[] first,short[] second){
@@ -245,6 +254,11 @@ final class WaveMixer {
     }
     /** Campfire audio with optional quiet-darkening and signed spatial pan. */
     void camp(boolean enabled,float wind,float heat,float catchLight,float dusk,float pan){
+        camp(enabled,wind,heat,catchLight,dusk,pan,"breathing");
+    }
+    /** Campfire bed with a smooth phase treatment. The stage is descriptive,
+     * never a timer or a synthetic pulse source. */
+    void camp(boolean enabled,float wind,float heat,float catchLight,float dusk,float pan,String stage){
         double next=enabled?1:0;
         double c=unit(catchLight);
         if(enabled && c>=.23 && campCatchInput<.23) fireTick=Math.max(fireTick,.62);
@@ -256,6 +270,13 @@ final class WaveMixer {
         campCatchTarget=unit(catchLight);
         campDusk=unit(dusk);
         campPan=Math.max(-1,Math.min(1,Double.isFinite(pan)?pan:0));
+        String s=stage==null?"breathing":stage;
+        if("serene".equals(s)){stageQuietTarget=.58;stageSnapTarget=.55;stageShoreTarget=1.10;stageFireTarget=.90;}
+        else if("hold".equals(s)){stageQuietTarget=.84;stageSnapTarget=.18;stageShoreTarget=1.08;stageFireTarget=.78;}
+        else if("return".equals(s)){stageQuietTarget=.10;stageSnapTarget=1.;stageShoreTarget=.95;stageFireTarget=1.;}
+        else if("release".equals(s)){stageQuietTarget=.34;stageSnapTarget=.72;stageShoreTarget=1.02;stageFireTarget=.94;}
+        else if("rest".equals(s)){stageQuietTarget=.68;stageSnapTarget=.55;stageShoreTarget=1.06;stageFireTarget=.82;}
+        else {stageQuietTarget=0;stageSnapTarget=1.;stageShoreTarget=1.;stageFireTarget=1.;}
     }
     private static double unit(double x){return Double.isFinite(x)?Math.max(0,Math.min(1,x)):0;}
 
@@ -278,6 +299,8 @@ final class WaveMixer {
         reactiveOne=reactiveTwo=reactiveThree=reactivePulse=0;
         responseTarget=responseLevel=responseRate=responseDepth=toneColor=responseBloomTarget=responseBloom=0;
         campTarget=campLevel=campWind=campHeat=campDusk=campPan=campCatchTarget=campCatch=campCatchInput=fireTick=0;
+        stageQuiet=stageQuietTarget=stageSnap=stageSnapTarget=0;
+        stageShore=stageShoreTarget=stageFire=stageFireTarget=1;
         surfTarget=surfLevel=surfL=surfR=0;
         sparkClock=0;anchored=false;surfClip.reset();
         fireL=fireR=campBalance=airSpeed=coalDark=woodHeat=crackle=grain=previous=snapPan=0;
@@ -341,6 +364,10 @@ final class WaveMixer {
             toneColor+=(responseDepth-toneColor)*GLIDE;
             campLevel+=(campTarget-campLevel)*GLIDE;
             campCatch+=(campCatchTarget-campCatch)*GLIDE;
+            stageQuiet+=(stageQuietTarget-stageQuiet)*SCENE_GLIDE;
+            stageSnap+=(stageSnapTarget-stageSnap)*SCENE_GLIDE;
+            stageShore+=(stageShoreTarget-stageShore)*SCENE_GLIDE;
+            stageFire+=(stageFireTarget-stageFire)*SCENE_GLIDE;
             fireTick*=1-1.0/(RATE*.20);
             fireFrame();
             surfFrame();

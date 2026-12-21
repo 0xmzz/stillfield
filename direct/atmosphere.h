@@ -171,7 +171,7 @@ out vec4 C;
 uniform vec4 eyeQuat,bounds;
 uniform vec3 eyePos;
 uniform sampler2D hudTex;
-uniform vec2 cursor;
+uniform vec3 cursor;
 uniform float fill,flow,pulse,seconds,still;
 uniform int drawGauge;
 // DISPLAY_COLOR
@@ -202,12 +202,15 @@ void main(){
             c+=rim*ca*tint;a=max(a,rim*ca);
         }
     }
-    float d=length(p-cursor);
+    vec4 beforeCursor=vec4(c,a);
+    float d=length(p-cursor.xy);
     float pointer=1.-smoothstep(.064,.078,d);
     c=mix(c,vec3(.015,.04,.05),pointer);
     c=mix(c,vec3(1.,.84,.48),1.-smoothstep(.007,.015,abs(d-.048)));
     c+=vec3(1.)*(1.-smoothstep(.009,.019,d));
     a=max(a,pointer);
+    c=mix(beforeCursor.rgb,c,cursor.z);
+    a=mix(beforeCursor.a,a,cursor.z);
     if(a<.002)discard;
     C=vec4(displayColor(c/a)*a,a);
 }

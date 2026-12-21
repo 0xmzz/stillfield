@@ -63,7 +63,7 @@ def compile_sky(stars,dust,side=SIDE):
     # emission. Do not sharpen old JPEG stars or synthesize new coordinates.
     # Remove unresolved star discs from the low-resolution photograph.
     # Otherwise one genuine point can have a second, defocused copy.
-    dust = grey_opening(dust,size=(4,4,1),mode=('nearest','wrap','nearest'))
+    dust = grey_opening(dust,size=(9,9,1),mode=('nearest','wrap','nearest'))
     dust = gaussian_filter(dust.astype(np.float32)/255.,(.85,.85,0.),mode=('nearest','wrap','nearest'))
     # A lookup maps half-float input values to a bounded high-dynamic-range
     # display signal. A two-pixel footprint survives stereo minification.
@@ -72,6 +72,36 @@ def compile_sky(stars,dust,side=SIDE):
     a = np.maximum(0.,raw-.000055)
     lut = np.uint8(np.clip(255.*(.71*np.sqrt(a)+.91*a**.70+.29*(1.-np.exp(-28.*a))),0,255))
     catalog = lut[stars.view(np.uint16)]
+    # Resolved catalogue peaks are now projected separately in stereo.
+    # Excise their broad footprint before resampling the unresolved field.
+    # Work in bands, overlapping the full support of both morphology steps.
+    from scipy.ndimage import maximum_filter
+    for first in range(0,len(stars),160):
+        last=min(first+160,len(stars))
+        a=max(0,first-22)
+        b=min(len(stars),last+22)
+        luma=stars[a:b].astype(np.float32) @ np.array([.25,.60,.15],np.float32)
+        mode=('nearest','wrap')
+        core=maximum_filter(luma,size=7,mode=mode)
+        # Leave faint sources in place. Only resolved peaks and their
+        # immediate wings receive a local estimate of the background.
+        mask=core[first-a:last-a]>.042
+        patch=catalog[a:b].astype(np.float32)
+        patch[core>.042]=0.
+        weight=gaussian_filter((core<=.042).astype(np.float32),3.,mode=mode)
+        mean=gaussian_filter(patch,(3.,3.,0.),mode=('nearest','wrap','nearest'))
+        mean/=np.maximum(weight,.025)[:,:,None]
+        # In a crowded cluster the entire neighbourhood can be bright.
+        # When support for estimating the background disappears, preserve
+        # that diffuse light. Fade the correction out before its estimate
+        # becomes ill-conditioned. Overlapping rows always use source data.
+        # An isolated 7x7 mask leaves 0.424 kernel support at its centre.
+        # Reach full replacement just below that, even on the dim side.
+        trust=np.clip((weight[first-a:last-a]-.17)/.24,0.,1.)
+        trust=(trust*trust*(3.-2.*trust))[mask,None]
+        local=catalog[first:last][mask].astype(np.float32)
+        corrected=local+trust*(mean[first-a:last-a][mask]-local)
+        catalog[first:last][mask]=np.uint8(np.clip(corrected+.5,0.,255.))
     output = np.zeros((side,side,4),np.uint8)
     output[:,:,3] = 255
     tint = np.array([.88,.97,1.14],np.float32)

@@ -21,9 +21,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
 import java.util.ArrayList;
-import java.util.Locale;
 
-/** Foreground-only optional Heart Rate Service link for WHOOP HR Broadcast. */
+/** Foreground-only link to a selected Bluetooth LE Heart Rate Service. */
 final class HeartLink {
     interface Listener { void sample(int bpm, long atElapsedRealtimeMs); }
 
@@ -117,7 +116,7 @@ final class HeartLink {
             setState("Searching…");
             ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-            // Match on advertised HRS or WHOOP name in addCandidate, then
+            // Match on the advertised service or a heart sensor name, then
             // require the actual Heart Rate Service before accepting data.
             scanner.startScan(null, settings, callback);
             scanStop = new Runnable() { @Override public void run() {
@@ -415,10 +414,10 @@ final class HeartLink {
                 try { name = result.getDevice().getName(); } catch (RuntimeException ignored) {}
             }
             String safe = HeartProtocol.safeName(name);
-            boolean whoop = safe.toLowerCase(Locale.US).contains("whoop");
-            boolean hrs = record != null && record.getServiceUuids() != null &&
-                record.getServiceUuids().contains(new android.os.ParcelUuid(HeartProtocol.SERVICE));
-            if (!whoop && !hrs) return;
+            android.os.ParcelUuid service = new android.os.ParcelUuid(HeartProtocol.SERVICE);
+            boolean hrs = record != null && ((record.getServiceUuids() != null &&
+                record.getServiceUuids().contains(service)) || record.getServiceData(service) != null);
+            if (!HeartProtocol.candidate(safe, hrs)) return;
             String address;
             try { address = result.getDevice().getAddress(); } catch (RuntimeException error) { return; }
             for (Candidate candidate : candidates) {

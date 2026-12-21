@@ -9,7 +9,7 @@ struct Combustion {
         {-.43f,-.29f,.415f,-.139f,4.6f},{.251f,-.39f,.116f,.433f,6.1f},
         {-.413f,.257f,.332f,.162f,3.8f},{-.327f,.394f,-.092f,-.269f,1.9f},
         {.405f,.264f,-.227f,-.285f,7.3f},{-.401f,-.104f,.259f,.042f,3.2f},
-        {-.27f,.332f,.109f,-.125f,.48f},{-.364f,.29f,.129f,.34f,.93f}};
+        {-.27f,.332f,.109f,-.125f,.78f},{-.364f,.29f,.129f,.34f,.93f}};
     // The four public channels remain temperature, char, released gas and
     // fresh air. These side channels let the renderer distinguish dry ash,
     // spent fuel and active fissures without changing the existing ABI.
@@ -53,39 +53,55 @@ struct Combustion {
             float u=.11f+.39f*k, x=a.ax+u*(a.bx-a.ax),z=a.az+u*(a.bz-a.az);
             float contact=std::exp(-6.f*(x*x+z*z));
             float lateral=x*facingZ-z*facingX-target;
-            float air=jet*std::exp(-38.f*lateral*lateral)*(.84f+.42f*(x*facingX+z*facingZ));
+            // Keep a breath's hot spot local. The seventh split is narrow
+            // and oblique to the stream. Its neighbours shield one side.
+            float air=jet*std::exp(-52.f*lateral*lateral)*(.84f+.42f*(x*facingX+z*facingZ));
+            if(id==6)air*=.72f;
             float conduction=.5f*(old[i-(k>0)]+old[i+(k<2)]);
             // A small piece of lit kindling opens the scene. The rest of
             // the stack has no permanent pilot. Heat crosses the joints
             // where the sticks touch, then travels along the grain.
             float neighbours=std::max(front[i-(k>0)],front[i+(k<2)]);
             float coupling=i==6?front[18]:i==7?std::max(front[19],front[22]):
-                           i==8?front[12]:i==18?front[6]:i==19?front[7]:
+                           i==8?front[12]:i==18?.55f*front[6]:i==19?front[7]:
                            i==12?front[8]:i==22?front[7]:0.f;
             float tinder=id==6?.18f:id==7?.12f:0.f;
             float starter=i==19?.56f:i==18?.42f:i==7?.40f:i==22?.32f:0.f;
             // A section dries first, then loses combustible mass. The last
             // pockets stay warm as glowing char instead of restarting as a
             // uniform orange surface.
-            float remaining=1.f-.72f*fuelLoss[i];
-            float base=std::max(starter*starterFuel,
+            float fuelAvailable=sat(1.f-fuelLoss[i]);
+            float remaining=.28f+.72f*fuelAvailable;
+            // Kindling is local fuel, not a permanent pilot.  In particular,
+            // a spent section must not spring back to life just because a
+            // later gust happens to cross it.
+            float starterTerm=starter*starterFuel*fuelAvailable;
+            float base=std::max(starterTerm,
                 sat((.026f+(.60f+tinder)*bed+.25f*heat+.16f*flash*(.24f+.76f*parts[i][3]))*
                     (.18f+.91f*contact)*remaining));
             float *p=parts[i];
-            float transfer=(.093f*neighbours+.136f*coupling)*remaining;
+            // Contact transfer is intentionally slower than along-grain heat;
+            // pockets on a split catch on their own staggered clock.
+            float transfer=(.093f*neighbours+.10f*coupling)*remaining;
+            // Air only fans an already prepared bed. A naked/cold surface
+            // should not become a fresh flame merely because a gust crosses
+            // the scene.
+            float airHeat=.85f*air*sat(1.6f*bed)*(1.f-.34f*fuelLoss[i]);
             float want=sat((base*.84f+.16f*conduction+transfer)*(1.f-.83f*fade)+
-                          .85f*air*(1.f-.34f*fuelLoss[i]));
+                          airHeat);
             if(start)p[0]=std::max(base,starter)*(1.f-.83f*fade);
             else{
                 float tau=want>p[0]?a.lag/(1.f+6.f*air):4.f+1.4f*a.lag;
                 p[0]+=(want-p[0])*(-std::expm1(-dt/tau));
             }
             p[3]+=(air-p[3])*(-std::expm1(-dt*(air>p[3]?11.f:1.75f)));
-            float threshold=.213f+.014f*a.lag+.035f*std::sin(17.31f*i+.6f);
+            float threshold=.213f+.014f*a.lag+.035f*std::sin(17.31f*i+.6f)+
+                           (id==6?.035f:0.f);
             float active=sat((p[0]-threshold)*2.12f);
             float dry=ease((p[0]-threshold+.09f*front[i])/.325f);
             float ignition=1.28f+.24f*a.lag;
             ignition/=1.f+3.1f*air+1.47f*coupling+.64f*neighbours;
+            if(id==6)ignition*=1.7f;
             float tau=dry>primed[i]?ignition:1.04f;
             primed[i]=start?dry:primed[i]+(dry-primed[i])*(-std::expm1(-dt/tau));
             float sear=primed[i]*ease((p[0]-.29f)/.46f);
@@ -97,8 +113,11 @@ struct Combustion {
                          (1.f-.30f*localJet)*(1.f-.58f*quench);
             float ashLift=dt*(.52f*localJet+.16f*localJet*localJet);
             ash[i]=sat(ash[i]+ashSet*(1.f-ash[i])-ashLift*ash[i]);
+            // Burning removes fuel slowly compared with the visible flame.
+            // This preserves a few believable inner pockets across repeated
+            // sets; the monotonic loss still prevents a spent face relighting.
             fuelLoss[i]=sat(fuelLoss[i]+dt*active*
-                            (.0024f+.0085f*p[3]+.004f*heat)*
+                            (.0011f+.0038f*p[3]+.0018f*heat)*
                             (1.f-.65f*localJet)*(1.f-fuelLoss[i]));
             float exposed=(1.f-.72f*ash[i])*(1.f-.20f*fuelLoss[i]);
             fissure[i]=sat(fissure[i]+dt*(active*(.010f+.022f*p[3])+
@@ -107,9 +126,16 @@ struct Combustion {
                      (1.f-p[1])*(.62f+.38f*exposed));
             // On release the hottest fissure catches first. A warm section
             // away from the strike takes longer to build its own column.
-            float oxygen=1.f-ease((quench-.055f)/.72f);
+            // A hard gust strips a young flame, but fans a genuinely hot coal
+            // back into a local pocket. Char/scorch gate the airflow response,
+            // so fresh cold wood cannot be relit by a gust alone.
+            float hotCoal=ease((.94f*p[1]+.22f*scorch[i]-.24f)/.62f);
+            float gustOxygen=1.f-.78f*ease((air-.24f)/.64f)*(1.f-hotCoal);
+            float oxygen=(1.f-ease((quench-.055f)/.72f))*gustOxygen;
+            // Gas is combustible material, so it reaches zero on spent wood
+            // even when the surface is still warm or carrying ash.
             float gas=active*(.17f+.83f*primed[i])*(1.f-.57f*p[1])*oxygen*
-                      (1.f-.55f*fuelLoss[i])*(.72f+.28f*exposed)*(1.f-fade);
+                      fuelAvailable*fuelAvailable*(.72f+.28f*exposed)*(1.f-fade);
             float speed=gas>p[2]?1.45f+4.4f*p[3]+1.7f*air:6.7f+12.f*quench;
             p[2]=start?gas:p[2]+(gas-p[2])*(-std::expm1(-dt*speed));
             for(int j=0;j<4;j++){

@@ -21,6 +21,18 @@ stillfield_sky152:
 .incbin "sky152.bin"
 .size stillfield_sky152, .-stillfield_sky152
 .balign 16
+.global stillfield_stars161
+.hidden stillfield_stars161
+stillfield_stars161:
+.incbin "stars161.bin"
+.size stillfield_stars161, .-stillfield_stars161
+.balign 16
+.global stillfield_tide164
+.hidden stillfield_tide164
+stillfield_tide164:
+.incbin "tide164.bin"
+.size stillfield_tide164, .-stillfield_tide164
+.balign 16
 .global stillfield_cove152
 .hidden stillfield_cove152
 stillfield_cove152:
@@ -124,4 +136,20 @@ stillfield_spindrift154:
 stillfield_offshore155:
 .incbin "offshore155.bin"
 .size stillfield_offshore155, .-stillfield_offshore155
+.section .rodata
+.balign 16
+.global sf156geo
+.hidden sf156geo
+sf156geo:
+.incbin "coast156.bin"
+.balign 16
+.global sf156map
+.hidden sf156map
+sf156map:
+.incbin "rock156.bin"
+.balign 16
+.global sf156contact
+.hidden sf156contact
+sf156contact:
+.incbin "reef156.bin"
 .section .note.GNU-stack,"",%progbits

@@ -13,8 +13,12 @@ final class Hud {
     private final Typeface face=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private final Typeface title=Typeface.create("serif",Typeface.NORMAL);
     private static final int CREAM=0xffffedc5,WHITE=0xffedf8ff,MIST=0xffb5dce1;
-    private static final int[] PHASE_COLORS={0xff91e4ce,0xff8dcaff,0xffffce80};
-    private static final String[] PHASES={"Breathing","Serene","Return"};
+    private static final int[] PHASE_COLORS={0xff91e4ce,0xff8dcaff,0xffffce80,0xffff9e88,0xffffebad,0xffc7b9ef};
+    private static final String[] PHASES={"Breathing","Serene","Inhale","Full hold","Release","Rest"};
+    private static int phaseIndex(String s){
+        return "rest".equals(s)?5:"release".equals(s)?4:"hold".equals(s)?3:
+            "return".equals(s)?2:"serene".equals(s)?1:0;
+    }
     private static final int CX=W/2;
     private String previous="";
     private int rows;
@@ -89,7 +93,7 @@ final class Hud {
         if(!begin("w"+headline+detail+band+status+listening+paceKey()+correctionKey()))return false;
         shadow(101,123);
         text("Stillfield Direct",CX,84,78,1080,CREAM,true);
-        text(listening?"Mic on   ·   1.55.0":"Mic off   ·   1.55.0",CX,164,34,1000,MIST,false);
+        text(listening?"Mic on   ·   1.64.0":"Mic off   ·   1.64.0",CX,164,34,1000,MIST,false);
         action(CX-ACTION_X,band,status,true);
         rect(CX-ACTION_W,ACTION_Y-ACTION_H,CX+ACTION_W,ACTION_Y+ACTION_H,42,0xf24b281e);
         text("Campfire",CX,ACTION_Y-23,47,384,CREAM,true);
@@ -241,7 +245,7 @@ final class Hud {
         }
         String s=pulse.optString("phase");
         at[points]=stamp;beats[points]=pulse.optInt("bpm");
-        phase[points]="return".equals(s)?2:"serene".equals(s)?1:0;
+        phase[points]=phaseIndex(s);
         phaseMin[points]=pulse.optInt("min");phaseMax[points]=pulse.optInt("max");
         phaseCount[points]=pulse.optInt("count");
         sessionMin[points]=pulse.optInt("sessionMin");sessionMax[points]=pulse.optInt("sessionMax");
@@ -256,7 +260,7 @@ final class Hud {
         rect(86,19,W-86,169,50,0xdc071b29);
         int color=PHASE_COLORS[phase[last]];
         text(beats[last]+" bpm",242,76,53,249,WHITE,false);
-        text(difference.isEmpty()?"WHOOP":difference,242,130,29,240,MIST,false);
+        text(difference.isEmpty()?"LIVE":difference,242,130,29,240,MIST,false);
         text(PHASES[phase[last]]+"   ·   "+phaseCount[last]+" samples",543,63,29,294,color,false);
         text(range(phaseMin[last],phaseMax[last],phaseCount[last]),543,118,45,282,WHITE,false);
         text("Session low – high",867,63,30,301,MIST,false);
@@ -301,7 +305,7 @@ final class Hud {
         text(sequence.results()?"Skip to results":"Back to tools",x,y,34,2*w-32,0xc0e2f2f7,false);
         return true;
     }
-    boolean campfireLive(String heart,int round,int count,String stage,float seconds,boolean visible){
+    boolean campfireLive(String heart,int round,int count,String stage,float seconds,boolean visible,boolean estimated,boolean emberTide){
         int last=points-1;
         boolean connected=heart!=null&&!heart.isEmpty();
         // at[] is on the JS performance clock. Only compare Android receipt
@@ -309,8 +313,10 @@ final class Hud {
         boolean stale=last>=0&&SystemClock.elapsedRealtime()-receivedAt>=5000;
         boolean live=connected&&fresh&&last>=0&&!stale&&beats[last]>0;
         String movement=trend.read(round,stage,live?at[last]:-1,live?beats[last]:0);
-        String key="hearth-"+handles+(visible?"-"+round+"-"+count+"-"+stage+"-"+
-            (int)seconds+"-"+connected+"-"+stale+"-"+(live?at[last]:-1):"");
+        int kind=phaseIndex(stage);
+        boolean meter=visible&&kind==0&&paceStep>=0&&paceAlpha>=8;
+        String key="hearth-"+handles+"-"+emberTide+(visible?"-"+round+"-"+count+"-"+stage+"-"+estimated+
+            (meter?paceKey():"")+"-"+(kind==5?0:(int)seconds)+"-"+connected+"-"+stale+"-"+(live?at[last]:-1):"");
         if(!begin(key))return false;
         // The small upper quad is the only layer at rest. The full texture
         // is also used when the hand comes close to the right-side button.
@@ -326,13 +332,16 @@ final class Hud {
         text(String.valueOf(Math.max(1,round)),245,117,54,151,ivory,false);
         text("BREATHS",468,57,28,206,sand,false);
         text(String.valueOf(Math.max(0,count)),468,117,54,196,ivory,false);
-        String label="SESSION";
-        int accent=sand;
-        if("serene".equals(stage)){label="SERENE";accent=PHASE_COLORS[1];}
-        else if("return".equals(stage)){label="RETURN";accent=PHASE_COLORS[2];}
-        else if("hold".equals(stage)){label="FINAL HOLD";accent=PHASE_COLORS[2];}
-        text(label,744,57,28,258,accent,false);
-        text(formatTimer(seconds),744,117,54,266,ivory,false);
+        if(meter){
+            float w=4+80*paceStep/60f;
+            rect(384,149,552,155,3,0x33e6c6ab);
+            rect(468-w,149,468+w,155,3,paceColor|(paceAlpha<<24));
+        }
+        String label=kind==0?(emberTide?"EMBER TIDE":"SESSION"):PHASES[kind].toUpperCase(java.util.Locale.US);
+        text(label,744,57,28,330,kind==0?sand:PHASE_COLORS[kind],false);
+        String value=kind==5?(estimated?"Estimated":"Set done"):
+            ((estimated&&kind>0?"~":"")+formatTimer(seconds));
+        text(value,744,117,kind==5?39:54,266,ivory,false);
         if(!live){
             text("HEART RATE",1140,57,28,360,sand,false);
             text(!connected?"Off":stale?"Signal stale":"Waiting for pulse",
@@ -398,9 +407,9 @@ final class Hud {
         text("Heart rate by phase",CX,94,62,1320,CREAM,true);
         text("Observed range    ·    median    ·    readings    ·    change from start    ·    "+clock,CX,162,32,1360,MIST,false);
         text("Set   /   Start",291,232,36,355,WHITE,false);
-        for(int j=0;j<3;j++)text(PHASES[j],641+j*298,232,38,274,PHASE_COLORS[j],false);
+        for(int j=0;j<3;j++)text(j==2?"Return":PHASES[j],641+j*298,232,38,274,PHASE_COLORS[j],false);
         if(entries.length()==0){
-            text("Connect your band before starting a session",CX,423,48,1320,WHITE,false);
+            text("Connect a heart sensor before a session",CX,423,48,1320,WHITE,false);
             text("Only sets with heart readings appear here",CX,504,39,1250,MIST,false);
         }
         String[] keys={"breathing","serene","return"};

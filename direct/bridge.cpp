@@ -165,10 +165,9 @@ Picture picture() {
   lastFrame = p.time;
   smooth = p;
   p.night = nightMode.load();
-  if (pointer) {
-    p.cursorX = pointerX.load();
-    p.cursorY = pointerY.load();
-  }
+  // Rendering consumes the current XR sample. The atomic coordinates
+  // are reserved for input events, which may have captured an earlier press.
+  p.cursorEnabled = pointer.load();
   return p;
 }
 void event(const char *name, const char *detail) {
@@ -248,6 +247,14 @@ METHOD(void, centerXR)(JNIEnv *, jobject) { recenter = true; }
 METHOD(void, worldXR)(JNIEnv *, jobject, jint mode) {
   std::lock_guard<std::mutex> guard(visualLock);
   journey.select(mode,std::chrono::duration<double>(Clock::now()-began).count());
+}
+METHOD(void, emberTideXR)(JNIEnv *, jobject, jboolean enabled) {
+  // This changes only the Campfire scenery material. Journey, breath phase,
+  // fire clock, audio and tracking state remain untouched.
+  std::lock_guard<std::mutex> guard(visualLock);
+  state.emberTide = enabled == JNI_TRUE;
+  __android_log_print(ANDROID_LOG_INFO, "StillfieldScene", "Campfire scenery: %s",
+                      state.emberTide ? "Ember Tide" : "Campfire");
 }
 METHOD(jfloat, responseXR)(JNIEnv *env, jobject, jfloat open, jfloat flow, jfloat pulse,
                           jfloat energy, jfloat rate, jfloat depth, jfloat bloom,

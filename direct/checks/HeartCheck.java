@@ -17,6 +17,18 @@ public final class HeartCheck {
         ok(!HeartProtocol.fresh(10000, 5000), "five seconds is stale");
         ok(!HeartProtocol.fresh(10001, 4000), "stale edge");
         ok("Heart-rate device".equals(HeartProtocol.safeName("\n\t")), "safe fallback");
-        System.out.println("HeartProtocol: 8/16-bit, contact, malformed, bounds, offset and stale checks OK");
+        ok(HeartProtocol.candidate(null, true), "unnamed sensor advertises heart rate");
+        ok(HeartProtocol.candidate("Other brand watch", true), "any advertised HRS");
+        ok(HeartProtocol.candidate("Garmin HRM-Dual 123", false), "Garmin strap name");
+        ok(HeartProtocol.candidate("HRM-Pro Plus", false), "name without brand");
+        ok(HeartProtocol.candidate("hrm 200", false), "space-separated name");
+        ok(HeartProtocol.candidate("WHOOP 4.0", false), "existing WHOOP discovery");
+        ok(!HeartProtocol.candidate("Garmin Edge", false), "unrelated Garmin device");
+        ok(!HeartProtocol.candidate(null, false), "no evidence of HRS");
+        ok(!HeartProtocol.candidate("HRMonitor stand", false), "unrelated prefix");
+        HeartProtocol.Reading rr = HeartProtocol.parse(new byte[]{0x1e, 83, 1, 0, (byte)0xab, 2});
+        ok(rr != null && rr.bpm == 83 && Boolean.TRUE.equals(rr.contact), "energy and RR fields");
+        ok(Boolean.FALSE.equals(HeartProtocol.parse(new byte[]{4, 73}).contact), "strap off skin");
+        System.out.println("HeartProtocol discovery, measurements, contact and freshness OK");
     }
 }

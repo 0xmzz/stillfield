@@ -871,12 +871,16 @@ test('campfire follows real segmenter through a short set, quiet coals and varia
   hr(63);feed(.3);hr(86);const same=feed(.5);
   assert.equal(same.fireReturn,0);
   const inhale=feed(1.45,.016); assert(inhale.fireReturn>.35 && inhale.fireWind<.01);
-  const held=feed(25);assert(held.fireReturn>.99 && held.fireGrowth===0);
+  const held=feed(25);assert(held.fireReturn>.48 && held.fireReturn<.64 && held.fireGrowth===0);
   assert.equal(inhale.campPhase,'return');assert(inhale.campSeconds<1.6);
   assert.equal(held.campPhase,'hold');assert(held.campSeconds>24 && held.campSeconds<26);
   assert.equal(held.filmSerial,0);assert.equal(held.round,1);
-  feed(.9,.026,'out');feed(.6);
-  const next=feed(.82,.015);assert.equal(next.round,2);assert.equal(next.fireGrowth,1/3);
+  const release=feed(.9,.026,'out');assert.equal(release.campPhase,'release');
+  const rest=feed(.6);assert.equal(rest.campPhase,'rest');assert.equal(rest.round,1);
+  const first=feed(.82,.015);assert.equal(first.campPhase,'rest');assert.equal(first.round,1);
+  feed(.3);feed(.93,.021,'out');feed(.4);
+  const next=feed(.82,.015);assert.equal(next.round,2);assert.equal(next.count,2);
+  assert.equal(next.fireGrowth,rest.fireGrowth);
   assert.equal(next.campPhase,'breathing');assert.equal(next.campSeconds,next.elapsed);
   assert(commands.every(c=>c===0));
   ctx.engine.stop();assert(records()[0].result.timing.breath.sets[0].returnQuiet>24);
@@ -982,4 +986,107 @@ test('a calibrated inward sound gathers and a following outward sound fans the f
   assert(inward.fireDraw>.35 && inward.fireWind<.05);
   assert(outward.fireWind>.52 && outward.fireDraw<.12);
   ctx.engine.stop();
+});
+
+test('Campfire closes the set on release, persists both pauses, and does not invent a next set',async()=>{
+  for(const calibrated of [false,true]){
+    const {ctx,feed,hr,records,pair}=tappedSession(calibrated);
+    assert(await ctx.engine.start({handsFree:true,campfire:true,heart:true,guide:true}));
+    feed(1);
+    pair();hr(78);feed(.4);pair();
+    let b=feed(9);assert.equal(b.campPhase,'serene');assert(!b.pace);
+    hr(65);feed(.6);
+    b=feed(1.2,.015);assert.equal(b.campPhase,'return');
+    hr(77);feed(.42,.015);
+    b=feed(6.7);assert.equal(b.campPhase,'hold');assert(!b.pace);
+    hr(82);b=feed(.33);assert.equal(b.pulse.phase,'hold');
+    assert(Math.abs(b.campSeconds-7)<.12);
+    b=feed(.7,.026,'out');assert.equal(b.campPhase,'release');
+    hr(74);b=feed(.27,.026,'out');assert.equal(b.pulse.phase,'release');
+    b=feed(.6);assert.equal(b.campPhase,'rest');assert.equal(b.count,2);
+    const recovered=records();
+    assert.equal(recovered.length,1);assert.equal(recovered[0].status,'interrupted');
+    assert.equal(recovered[0].result.timing.breath.sets[0].completed,true);
+    hr(67);b=feed(.6);assert.equal(b.pulse.phase,'rest');
+    const end=b.elapsed-b.campSeconds;
+    b=feed(2.4,.02,'speech');assert.equal(b.campPhase,'rest');
+    b=feed(10);assert.equal(b.campPhase,'rest');assert.equal(b.round,1);
+    ctx.engine.stop();
+    assert.equal(records().length,1);assert.equal(records()[0].id,recovered[0].id);
+    assert.equal(records()[0].status,'complete');
+    const timing=records()[0].result.timing,s=timing.breath.sets[0],h=timing.heart.sets[0];
+    assert.equal(timing.breath.sets.length,1);assert.equal(s.completed,true);
+    assert.equal(s.breaths,2);assert(Math.abs(s.releasedAt-end)<.16);
+    assert(Math.abs(s.recoveryAt-(end-7-1.62-.97))<.2);
+    assert(s.quiet>9 && s.quiet<10.5);assert(Math.abs(s.returnQuiet-7)<.15);
+    assert.deepEqual([h.serene.min,h.returnInhale.min,h.finalHold.min,h.release.min,h.rest.min],[65,77,82,74,67]);
+    assert.equal(h.return.min,77);
+  }
+});
+
+test('Campfire cannot relabel a second recognized inhale as the closing exhale',async()=>{
+  const {ctx,feed,pair,records}=tappedSession(true);
+  await ctx.engine.start({handsFree:true,campfire:true});
+  feed(.6);pair();feed(10);feed(1.05,.014);
+  assert.equal(feed(2).campPhase,'hold');
+  const another=feed(.8,.014);
+  assert.equal(another.campPhase,'hold');
+  assert.equal(feed(1.7).campPhase,'hold');
+  feed(.8,.023,'out');assert.equal(feed(.65).campPhase,'rest');
+  assert.equal(feed(1.4,.016,'in').round,1);
+  assert.equal(feed(8).campPhase,'rest');
+  assert.equal(feed(.87,.014).campPhase,'rest');
+  ctx.engine.stop();
+  assert.equal(records()[0].result.timing.breath.sets.length,1);
+});
+
+test('Campfire marks sustained single-channel recovery as estimated and saves a quiet release',async()=>{
+  const {ctx,feed,records}=session();
+  await ctx.engine.start({handsFree:true,campfire:true,hear:'single'});
+  feed(.5);feed(.9,.011);feed(9);feed(1.4,.012);
+  const hold=feed(4);assert.equal(hold.campPhase,'hold');assert(hold.campEstimated);
+  const out=feed(.81,.005,'out');assert.equal(out.campPhase,'release');
+  const rest=feed(.7);assert.equal(rest.campPhase,'rest');assert(rest.campEstimated);
+  ctx.engine.stop();const b=records()[0].result.timing.breath.sets[0];
+  assert(b.completed&&b.estimated);assert(Math.abs(b.returnQuiet-4)<.15);
+});
+
+test('interrupted release and microphone loss never save a false completion',async()=>{
+  const {ctx,feed,pair,records}=tappedSession(true);
+  await ctx.engine.start({handsFree:true,campfire:true});
+  feed(.5);pair();feed(10);feed(1.2,.015);feed(3);
+  assert.equal(feed(.64,.02,'out').campPhase,'release');
+  feed(1.2,null,'suspended');
+  const b=feed(2);assert.notEqual(b.campPhase,'rest');
+  ctx.engine.stop();
+  const s=records()[0].result.timing.breath.sets;
+  assert.equal(s.length,1);assert(!s[0].completed);
+});
+
+test('Campfire guide follows the opening sound and fades without gating detection',async()=>{
+  const {ctx,feed,pair}=session();
+  await ctx.engine.start({handsFree:true,campfire:true,guide:true});
+  feed(.6);const start=feed(.86,.013);
+  assert(start.pace.progress>0 && start.pace.opacity>.7);
+  feed(.3);feed(.8,.024,'out');feed(.4);
+  pair();pair();const mid=feed(.75,.018);
+  assert(mid.pace.opacity<start.pace.opacity);
+  feed(.4);feed(.9,.026,'out');feed(.4);pair();
+  const next=feed(.8,.015);
+  assert(next.count>=5);assert(!next.pace);assert.equal(next.campPhase,'breathing');
+  ctx.engine.stop();
+});
+
+test('Campfire ignores voices and hardware silence, and records an unfinished recovery without a release',async()=>{
+  const {ctx,feed,pair,records}=tappedSession(true);
+  await ctx.engine.start({handsFree:true,campfire:true});
+  feed(1);pair();feed(10);feed(1.2,.016);
+  assert.equal(feed(2).campPhase,'hold');
+  for(const [duration,level,type] of [[1.1,.021,'speech'],[3,.0004],[.085,.024,'out'],[2,.0004],[1.8,0]]){
+    const b=feed(duration,level,type);
+    assert(!['release','rest'].includes(b.campPhase));assert.equal(b.round,1);
+  }
+  ctx.engine.stop();
+  const s=records()[0].result.timing.breath.sets;
+  assert.equal(s.length,1);assert(!s[0].completed);assert.equal(s[0].releasedAt,null);
 });

@@ -1,4 +1,6 @@
 #include "bridge.h"
+#include "clarity.h"
+#include "tide_blend.h"
 #include "hearth_query.h"
 #include "hearth_basis.h"
 #include <ctime>
@@ -22,7 +24,7 @@
 #include <string>
 extern "C" const unsigned char stillfield_fire_tiles[];
 extern "C" const unsigned char stillfield_hearth[];
-extern "C" const unsigned char stillfield_sky152[],stillfield_cove152[];
+extern "C" const unsigned char stillfield_sky152[],stillfield_cove152[],stillfield_stars161[];
 
 namespace still {
 namespace {
@@ -31,7 +33,7 @@ constexpr const char *TAG = "StillfieldScene";
 GLuint prog = 0, vao = 0, lakeTex = 0, hudTex = 0;
 bool ready = false, srgbFB = false;
 GLint ut = -1, uf = -1, ul = -1, us = -1, ur = -1, uw = -1, up = -1, ux = -1, un = -1, ud = -1, uu = -1,
-      udn = -1, udd = -1, ucx = -1, ucy = -1, ushowHud = -1;
+      udn = -1, udd = -1, ucx = -1, ucy = -1, uca = -1, ushowHud = -1;
 GLint uLake = -1, uHud = -1, uqx = -1, upx = -1, uDrop = -1, uSrgb = -1;
 // x sound envelope, y cadence only while moving, z integrated sound, w restart.
 struct Motion {
@@ -52,7 +54,7 @@ const char *FS = R"GLSL(#version 300 es
 precision highp float;
 in vec2 uv;
 layout(location=0) out vec4 C;
-uniform float t,fill,level,still,ret,warm,pan,lift,drop,leftF,rightF,upF,downF,cursorX,cursorY;
+uniform float t,fill,level,still,ret,warm,pan,lift,drop,leftF,rightF,upF,downF,cursorX,cursorY,cursorAlpha;
 uniform vec4 breath;
 uniform float drift;
 uniform vec4 eyeQuat;
@@ -167,10 +169,12 @@ void main() {
         if(all(greaterThanEqual(at,vec2(0))) && all(lessThanEqual(at,vec2(1)))) {
             vec4 hud=texture(hudTex,at);
             rgb=rgb*(1.-hud.a)+hud.rgb;
+            vec3 beforeCursor=rgb;
             float d=length(point-vec2(cursorX,cursorY));
             rgb=mix(rgb,vec3(.015,.04,.05),1.-smoothstep(.064,.078,d));
             rgb=mix(rgb,vec3(1.,.84,.48),1.-smoothstep(.007,.015,abs(d-.048)));
             rgb+=vec3(1.)*(1.-smoothstep(.009,.019,d));
+            rgb=mix(beforeCursor,rgb,cursorAlpha);
         }
     }
     rgb=clamp(rgb,0.,1.);
@@ -200,8 +204,9 @@ GLuint shader(GLenum type, const char *src) {
 }
 // Transparent geometry is submitted in painter order. Use the same
 // projection as the backdrop, including the asymmetric field of each eye.
+static TideBlend tideMix;
 struct WorldLayer {
-  GLint coalState=-1;
+  GLint coalState=-1,tide=-1;
   GLuint id = 0;
   GLint facing=-1,fire=-1,fuel=-1,air=-1,gatherSoft=-1,rustle=-1,impact=-1,quench=-1;
   Motion motion;
@@ -248,7 +253,7 @@ struct WorldLayer {
     facing=find("bankAngle");
     impact=find("impact");
     quench=find("quench");
-    coalState=find("coalState");
+    coalState=find("coalState");tide=find("emberTide");
     air=find("air[0]");gatherSoft=find("gatherSoft");
     fire=find("fire");
     fuel=find("fuel");
@@ -268,6 +273,7 @@ struct WorldLayer {
     if(facing>=0)glUniform2fv(facing,1,s.campFacing);
     if(impact>=0)glUniform4fv(impact,1,s.impact);
     if(quench>=0)glUniform1f(quench,s.quench);
+    if(tide>=0)glUniform1f(tide,tideMix.amount);
     if(coalState>=0)glUniform2f(coalState,s.coalFade,s.coalBeat);
     if(gatherSoft>=0)glUniform2f(gatherSoft,s.drawIn,s.emberSoft);
     if(rustle>=0)glUniform1f(rustle,s.rustle);
@@ -279,7 +285,7 @@ struct WorldLayer {
     glUniform1f(weight,s.worlds[1]);glUniform3fv(worlds,1,s.worlds);
     glUniform1i(night,s.night);glUniform1i(srgb,srgbFB?1:0);
     glUniform1f(fill,s.fill);glUniform1f(still,s.still);
-    glUniform2f(cursor,s.cursorX,s.cursorY);
+    glUniform3f(cursor,s.cursorX,s.cursorY,s.cursorAlpha);
     glUniform1i(drawGauge,s.gauge && !(s.film && s.filmMix>.02f)?1:0);
     glUniform1f(filmMix,s.filmMix);
   }
@@ -335,7 +341,7 @@ struct WorldLayers {
 #include "fire_volume.h"
 #include "hearth_light.h"
 #include "ember_light.h"
-extern "C" const unsigned char stillfield_weather151[],stillfield_offshore155[];
+extern "C" const unsigned char stillfield_weather151[],stillfield_offshore155[],stillfield_tide164[];
 #include "swell.h"
 // Compressed, prefiltered texture levels are supplied directly by the
 // asset compiler. No full-size RGBA decode or mip generation on launch.
@@ -358,32 +364,37 @@ static GLuint skyLookup(const unsigned char *data,int w,int h,int levels,bool wr
 struct FireScene {
   Swell sea;
   GLuint catalog=0;
-  GLint seaReady=-1,footprint=-1,wetLoc=-1;
+  GLint seaReady=-1,seaScale=-1,footprint=-1,wetLoc=-1,surveyLoc=-1;
   Shore shore;
   SplitFlame split;
   HearthLight light;
   EmberLight bounce;
   GLint sparkClock=-1,sparkPos=-1,sparkTrail=-1,sparkRect=-1,sparkDepth=-1;
+  bool meshProgram=false;
   GLint scanned=-1,expandHud=-1,sources=-1,pitRect=-1;
   FireVolume volume;
   WorldLayer pit,sparks,tracker;
   GLuint grain=0,tiles=0,hearth=0,stars=0,weather=0;
   GLint front=-1,squallLoc=-1;
   void create(bool compact){
+    // With a valid mesh, drop the analytic fallback from the full-screen
+    // program at compile time. Keep that fallback for devices without it.
+    shore.create();
+    meshProgram=shore.enabled && shore.count>0;
     std::string fragment(CAMP_FS);
     if(compact)fragment.insert(fragment.find('\n')+1,"#define CAMP_LOW\n");
     if(volume.create(compact)){
       std::string cached(fragment);
-      cached.insert(cached.find('\n')+1,"#define CAMP_CACHED\n");
+      cached.insert(cached.find('\n')+1,meshProgram?
+        "#define CAMP_CACHED\n#define CAMP_MESH\n":"#define CAMP_CACHED\n");
       pit.create(VS,cached.c_str());
       if(!pit.id)volume.clear();
     }
-    if(!pit.id)pit.create(VS,fragment.c_str());
+    if(!pit.id){meshProgram=false;pit.create(VS,fragment.c_str());}
     sparks.create(SPARK_VS,SPARK_FS);
     tracker.create(TRACK_VS,TRACK_FS);
     if(tracker.id)expandHud=glGetUniformLocation(tracker.id,"expanded");
     if(!pit.id)return;
-    shore.create();
     split.create(pit.id,shore.pass.id);
     if(shore.count)light.create(shore.pass.id,pit.id);
     if(shore.count)bounce.create(pit.id,shore.pass.id);
@@ -402,13 +413,16 @@ struct FireScene {
     front=glGetUniformLocation(pit.id,"weatherMotion");
     squallLoc=glGetUniformLocation(pit.id,"squall");
     glGenTextures(1,&weather);
-    // Keep both weather fields on the same sampler within the 16-unit limit.
+    // Layer 2 stores fixed-point star locations. Fetch it only at level
+    // zero and keep the weather on the same sampler within the 16-unit limit.
     glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,weather);
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY,11,GL_RGBA8,1024,1024,2);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY,11,GL_RGBA8,1024,1024,4);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,0,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_weather151);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,1,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_offshore155);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,2,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_stars161);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,3,1024,1024,1,GL_RGBA,GL_UNSIGNED_BYTE,stillfield_tide164);
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     std::vector<uint8_t> volume(64*64*64*4);
     uint32_t seed=93217;
@@ -438,11 +452,13 @@ struct FireScene {
     catalog=skyLookup(stillfield_sky152,8192,8192,6,false);
     GLenum status=glGetError();
     __android_log_print(status?ANDROID_LOG_ERROR:ANDROID_LOG_INFO,TAG,
-                        "16K catalogue, offshore storm and night cove upload GL %x",status);
+                        "16K catalogue, stars at infinity, offshore storm and night cove upload GL %x",status);
     glUseProgram(pit.id);
     glUniform1i(glGetUniformLocation(pit.id,"seaFrame"),1);
+    surveyLoc=glGetUniformLocation(pit.id,"surveyOn");
     wetLoc=glGetUniformLocation(pit.id,"swash");
     seaReady=glGetUniformLocation(pit.id,"swellReady");
+    seaScale=glGetUniformLocation(pit.id,"seaScale");
     footprint=glGetUniformLocation(pit.id,"skyFootprint");
     sea.create(compact);
   }
@@ -451,14 +467,15 @@ struct FireScene {
     glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,hearth);
     glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D_ARRAY,tiles);
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_3D,grain);
+    tideMix.advance(s.liveSeconds,s.emberTide);
     shore.advance(s);
     volume.advance(s,shore);
     split.advance(s,shore.wood);
     light.advance(s,shore.thermal());
-    light.follow(split,shore.enabled && shore.count>0 && scanned>=0);
+    const bool use=meshProgram || (shore.enabled && shore.count>0 && scanned>=0);
+    light.follow(split,use);
     if(shore.enabled)bounce.advance(s,shore.wood);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,lakeTex);
-    bool use=shore.enabled && shore.count>0 && scanned>=0;
     if(use){
       glUseProgram(shore.pass.id);light.send(light.surface);
       split.surfaces(true);
@@ -473,14 +490,16 @@ struct FireScene {
     float rough=.40f+.60f*gust*gust;
     const OffshoreCell cell(t);
     const ShoreBreak incoming=ShoreBreak::at(light.clock);
-    if(use&&sea.count)sea.draw(s,eye,f,w,h,rough,incoming,cell);
+    if(use&&sea.count)sea.draw(s,eye,f,w,h,rough,incoming,cell,light);
     pit.set(s,eye,f);light.send(light.ground);bounce.send(bounce.pitGain);
     glUniform4fv(squallLoc,1,cell.state);
     glUniform4fv(pitRect,1,shore.rect);
+    glUniform1i(surveyLoc,use&&sea.count&&sea.ledge.count);
+    glUniform2f(seaScale,float(sea.extent.w)/sea.W,float(sea.extent.h)/sea.H);
     glUniform1i(seaReady,use&&sea.count);glUniform4fv(wetLoc,1,incoming.wash);
     float rad=(std::tan(f.angleRight)-std::tan(f.angleLeft))/float(w);
-    glUniform1f(footprint,std::clamp(std::log2(2824.f*rad)-.59f,.27f,2.4f));
-    glUniform4f(front,rough,.00148f*t,.00051f*t,.5f+.5f*std::sin(.071f*t));
+    glUniform1f(footprint,std::clamp(std::log2(2824.f*rad)-.79f,.27f,2.4f));
+    glUniform4f(front,rough,.0058f*t,.00145f*t,.5f+.5f*std::sin(.071f*t));
     split.draw(use);
     glUniform1i(scanned,use);glUniform4fv(sources,1,shore.thermal());glDrawArrays(GL_TRIANGLES,0,3);
     glEnable(GL_BLEND);
@@ -494,9 +513,9 @@ struct FireScene {
       glUniform4fv(sparkTrail,48,shore.cinders.trail[0]);
       glDrawArrays(GL_TRIANGLES,0,128*6);
     }
-    // Reveal the target on first acquisition, including with tracker hidden.
-    bool pointing=std::abs(s.cursorX)<=2.75f&&std::abs(s.cursorY)<=1.605f;
-    const bool full=!s.fireside||pointing||s.liveSeconds<4.f;
+    // A parked controller never expands the tracker. The stats strip
+    // remains independent of the fading Tools affordance below it.
+    const bool full=!s.fireside||s.cursorAlpha>.001f;
     if(s.hud&&s.fireside&&tracker.id&&(s.campTracker||full)){
       glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
       tracker.set(s,s.seatUI?s.panelEye:eye,f);
@@ -513,6 +532,7 @@ struct FireScene {
     bounce.clear();
     pit.clear();sparks.clear();tracker.clear();volume.clear();
     split.clear();
+    tideMix=TideBlend{};
     sea.clear();glDeleteTextures(1,&catalog);catalog=0;
     shore.clear();
     if(grain)glDeleteTextures(1,&grain);
@@ -527,7 +547,7 @@ struct SkyShader {
   GLint live,worlds,opening,flow,pulse;
   Motion motion;
   GLuint id = 0, noise = 0;
-  GLint time, mix, left, right, up, down, cursorX, cursorY, eyeQuat, eyePos, night, hud, srgb;
+  GLint time, mix, left, right, up, down, cursorX, cursorY, cursorAlpha, eyeQuat, eyePos, night, hud, srgb;
 
   void create() {
     GLuint v = shader(GL_VERTEX_SHADER, VS), f = shader(GL_FRAGMENT_SHADER, SKY_FS);
@@ -580,6 +600,7 @@ struct SkyShader {
     down = glGetUniformLocation(id, "downF");
     cursorX = glGetUniformLocation(id, "cursorX");
     cursorY = glGetUniformLocation(id, "cursorY");
+    cursorAlpha = glGetUniformLocation(id, "cursorAlpha");
     eyeQuat = glGetUniformLocation(id, "eyeQuat");
     eyePos = glGetUniformLocation(id, "eyePos");
     night = glGetUniformLocation(id, "night");
@@ -612,6 +633,7 @@ struct SkyShader {
     glUniform1f(down, std::tan(f.angleDown));
     glUniform1f(cursorX, s.cursorX);
     glUniform1f(cursorY, s.cursorY);
+    glUniform1f(cursorAlpha, s.cursorAlpha);
     glUniform4f(eyeQuat, eye.orientation.x, eye.orientation.y, eye.orientation.z, eye.orientation.w);
     glUniform3f(eyePos, eye.position.x, eye.position.y, eye.position.z);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -625,9 +647,9 @@ struct SkyShader {
 } // namespace
 static bool compactScene=true;
 bool startScene(bool srgb,bool compact) {
+  compactScene=compact;
   if (ready)
     return true;
-  compactScene=compact;
   srgbFB = srgb;
   GLuint v = shader(GL_VERTEX_SHADER, VS), f = shader(GL_FRAGMENT_SHADER, FS);
   if (!v || !f)
@@ -683,6 +705,7 @@ bool startScene(bool srgb,bool compact) {
   udd = glGetUniformLocation(prog, "downF");
   ucx = glGetUniformLocation(prog, "cursorX");
   ucy = glGetUniformLocation(prog, "cursorY");
+  uca = glGetUniformLocation(prog, "cursorAlpha");
   uLake = glGetUniformLocation(prog, "lakeTex");
   uHud = glGetUniformLocation(prog, "hudTex");
   uqx = glGetUniformLocation(prog, "eyeQuat");
@@ -700,7 +723,7 @@ bool campSceneReady(){return ready&&fireScene.pit.id&&layers.readout.id;}
 void drawScene(const Picture &s, const XrPosef &eye, const XrFovf &f, int w, int h) {
   if (!ready && !startScene(false,compactScene))
     return;
-  glViewport(0, 0, w, h);
+  glViewport(s.viewportX,s.viewportY,w,h);
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_CULL_FACE);
   glBindVertexArray(vao);
@@ -750,6 +773,7 @@ void drawScene(const Picture &s, const XrPosef &eye, const XrFovf &f, int w, int
   glUniform1f(udd, std::tan(f.angleDown));
   glUniform1f(ucx, s.cursorX);
   glUniform1f(ucy, s.cursorY);
+  glUniform1f(uca, s.cursorAlpha);
   glUniform4f(uqx, eye.orientation.x, eye.orientation.y, eye.orientation.z, eye.orientation.w);
   glUniform3f(upx, eye.position.x, eye.position.y, eye.position.z);
   glDrawArrays(GL_TRIANGLES, 0, 3);

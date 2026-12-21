@@ -1,5 +1,7 @@
 #include "bridge.h"
+#include "clarity.h"
 #include "airflow.h"
+#include "control_cursor.h"
 #include "render_profile.h"
 #include "film.h"
 #ifndef STILLFIELD_FILMS
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <string>
@@ -79,8 +82,9 @@ struct Egl {
 };
 
 struct Chain {
+  bool canFoveate=false;
   XrSwapchain handle = XR_NULL_HANDLE;
-  int32_t width = 0, height = 0;
+  int32_t width = 0, height = 0, baseWidth = 0, baseHeight = 0;
   std::vector<XrSwapchainImageOpenGLESKHR> images;
 };
 
@@ -90,6 +94,7 @@ struct Buttons {
   XrAction aimPose = XR_NULL_HANDLE;
   XrPath left = XR_NULL_PATH, right = XR_NULL_PATH;
   bool armed[2]{}, fromHand[2]{};
+  bool openHand[2]{}, openTrigger[2]{};
   bool held[2]{false, false};
   XrTime downAt[2]{0, 0};
   bool holdSent[2]{false, false};
@@ -186,9 +191,9 @@ struct PeripheralRate {
     xrGetInstanceProcAddr(instance,"xrUpdateSwapchainFB",reinterpret_cast<PFN_xrVoidFunction*>(&update));
     supported=create&&destroy&&update;
   }
-  void apply(XrSession session,XrSwapchain chain)const{
+  void applyLevel(XrSession session,XrSwapchain chain,XrFoveationLevelFB levelValue)const{
     XrFoveationLevelProfileCreateInfoFB level{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
-    level.level=XR_FOVEATION_LEVEL_MEDIUM_FB;
+    level.level=levelValue;
     level.dynamic=XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_FB;
     XrFoveationProfileCreateInfoFB info{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB,&level};
     XrFoveationProfileFB profile=XR_NULL_HANDLE;
@@ -198,6 +203,9 @@ struct PeripheralRate {
     XrResult r=update(chain,reinterpret_cast<XrSwapchainStateBaseHeaderFB*>(&state));
     destroy(profile);
     __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","Adaptive peripheral shading result %d",int(r));
+  }
+  void apply(XrSession session,XrSwapchain chain)const{
+    applyLevel(session,chain,XR_FOVEATION_LEVEL_LOW_FB);
   }
 };
 } // namespace
@@ -219,6 +227,10 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
   XrSpace localFloor = XR_NULL_HANDLE;
   bool floorExt = false;
   PeripheralRate peripheral;
+  bool refreshRateExt = false;
+  PFN_xrRequestDisplayRefreshRateFB requestRefreshRate = nullptr;
+  PFN_xrGetDisplayRefreshRateFB getRefreshRate = nullptr;
+  float confirmedRefreshRate = 0.f;
   XrSpace aimSpace[2]{XR_NULL_HANDLE, XR_NULL_HANDLE};
   Buttons input;
   std::vector<Chain> chains;
@@ -230,6 +242,10 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
   PFN_xrLocateHandJointsEXT locateHand = nullptr;
   bool handExt = false, handAimExt = false, running = false, focused = false, centered = false, scene = false,
        firstFrame = false;
+  uint64_t campFrames = 0;
+  std::chrono::steady_clock::time_point campFirstFrameTime{};
+  CampClarity clarity;
+  bool filterExt=false;
   int filmPart = -1;
   float filmAt = -1;
   XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -237,6 +253,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
   bool hearthPlaced = false;
   XrTime spaceChange = 0;
   AirColumn air;
+  ControlCursor cursor;
   XrSystemGetInfo gi{XR_TYPE_SYSTEM_GET_INFO};
   gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
   XrSystemId system = XR_NULL_SYSTEM_ID;
@@ -280,6 +297,13 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     std::vector<const char *> enabled = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
                                          XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
     peripheral.extensions(available,enabled);
+    filterExt=hasExt(available,XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+    if(filterExt)enabled.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","Campfire compositor sharpening %s",
+                        filterExt?"available":"unsupported");
+    refreshRateExt = hasExt(available, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+    if (refreshRateExt)
+      enabled.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     floorExt = hasExt(available, XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
     if (floorExt)
       enabled.push_back(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
@@ -299,6 +323,13 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
     ci.enabledExtensionCount = (uint32_t)enabled.size();
     ci.enabledExtensionNames = enabled.data();
     XR_CHECK(xrCreateInstance(&ci, &instance));
+  }
+  if (refreshRateExt) {
+    xrGetInstanceProcAddr(instance, "xrRequestDisplayRefreshRateFB",
+                          reinterpret_cast<PFN_xrVoidFunction *>(&requestRefreshRate));
+    xrGetInstanceProcAddr(instance, "xrGetDisplayRefreshRateFB",
+                          reinterpret_cast<PFN_xrVoidFunction *>(&getRefreshRate));
+    refreshRateExt = requestRefreshRate && getRefreshRate;
   }
   peripheral.load(instance);
   XR_CHECK(xrGetSystem(instance, &gi, &system));
@@ -360,17 +391,19 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         break;
       }
     bool srgb = chosen == GL_SRGB8_ALPHA8;
-    const char* gpu=reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-    const bool compact=compactRenderer(gpu);
+    const char* gpu = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const bool compact = compactRenderer(gpu);
+    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR",
+                        "%s renderer profile on %s",compact?"compact":"full",
+                        gpu?gpu:"Unknown GPU");
     for (auto &v : configs) {
       XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
       sc.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
       sc.format = chosen;
       sc.sampleCount = 1;
-      auto size=chooseEyeSize(compact,v.recommendedImageRectWidth,v.recommendedImageRectHeight,
-                             v.maxImageRectWidth,v.maxImageRectHeight);
-      sc.width=size.width;
-      sc.height=size.height;
+      const auto baseSize=chooseEyeSize(compact,v.recommendedImageRectWidth,v.recommendedImageRectHeight,
+                                         v.maxImageRectWidth,v.maxImageRectHeight);
+      sc.width=baseSize.width;sc.height=baseSize.height;
       sc.faceCount = 1;
       sc.arraySize = 1;
       sc.mipCount = 1;
@@ -389,9 +422,16 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         created=xrCreateSwapchain(session,&sc,&c.handle);
       }
       XR_CHECK(created);
-      if(sc.next)peripheral.apply(session,c.handle);
+      c.canFoveate=sc.next!=nullptr;
+      if(c.canFoveate)peripheral.apply(session,c.handle);
+      __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","Eye %u x %u, recommended %u x %u",
+                          sc.width,sc.height,v.recommendedImageRectWidth,v.recommendedImageRectHeight);
       c.width = sc.width;
       c.height = sc.height;
+      // Even if only a larger runtime-recommended swapchain was accepted,
+      // keep the compact viewport budget and submit its centered rectangle.
+      c.baseWidth=std::min(c.width,int32_t(baseSize.width));
+      c.baseHeight=std::min(c.height,int32_t(baseSize.height));
       uint32_t m = 0;
       XR_CHECK(xrEnumerateSwapchainImages(c.handle, 0, &m, nullptr));
       c.images.resize(m, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
@@ -399,8 +439,6 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
                                           reinterpret_cast<XrSwapchainImageBaseHeader *>(c.images.data())));
       chains.push_back(std::move(c));
     }
-    __android_log_print(ANDROID_LOG_INFO,"StillfieldXR","%s · %s · %dx%d per eye",
-        gpu?gpu:"Unknown GPU",compact?"compact":"full",chains[0].width,chains[0].height);
     scene = startScene(srgb,compact);
     if (!scene) {
       event("error", "scene");
@@ -485,6 +523,14 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
           XR_CHECK(xrBeginSession(session, &bi));
           running = true;
+          if (refreshRateExt) {
+            const XrResult requested = requestRefreshRate(session, 72.f);
+            __android_log_print(ANDROID_LOG_INFO, "StillfieldXR",
+                                "72 Hz request result %d", int(requested));
+            if (XR_SUCCEEDED(requested) && XR_SUCCEEDED(getRefreshRate(session, &confirmedRefreshRate)))
+              __android_log_print(ANDROID_LOG_INFO, "StillfieldXR",
+                                  "display refresh readback %.2f Hz", confirmedRefreshRate);
+          }
         }
         if (state == XR_SESSION_STATE_FOCUSED && !focused) {
           focused = true;
@@ -563,8 +609,12 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
       }
       if (!centered || requested) {
         origin = head.pose;
+        cursor.reset();
         handLastValid[0]=handLastValid[1]=false;
-        for(int i=0;i<2;++i)input.armed[i]=input.held[i]=false;
+        for(int i=0;i<2;++i){
+          input.armed[i]=input.held[i]=false;
+          input.openHand[i]=input.openTrigger[i]=false;
+        }
         air.reset();
         centered = true;
       }
@@ -597,9 +647,8 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         input.armed[1] = false;
         activePointer = 0;
       }
-      bool pointerValid[2]{false, false};
-      bool handVisible[2]{false,false};
-      float pointerX[2]{99, 99}, pointerY[2]{99, 99};
+      const double now=double(fs.predictedDisplayTime)*1.e-9;
+      auto v3=[](XrVector3f p){return ControlCursor::V{p.x,p.y,p.z};};
       for (int handIndex = 0; handIndex < 2; handIndex++) {
         int i = handIndex;
         bool controllerPointer = false, handPointer = false;
@@ -616,8 +665,14 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         if (syncOK && aimSpace[i] && XR_SUCCEEDED(xrGetActionStatePose(session, &get, &ps)) && ps.isActive) {
           XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
           if (XR_SUCCEEDED(xrLocateSpace(aimSpace[i], appSpace, fs.predictedDisplayTime, &loc)) &&
-              (loc.locationFlags & validHead) == validHead)
-            controllerPointer = rayOnPlane(loc.pose, panel, &controllerX, &controllerY);
+              (loc.locationFlags & validHead) == validHead) {
+            controllerPointer = rayOnPlane(loc.pose,panel,&controllerX,&controllerY);
+            if(controllerPointer){
+              auto direction=rotateQ(loc.pose.orientation,{0,0,-1});
+              cursor.observe(now,i,false,v3(loc.pose.position),v3(direction),controllerX,controllerY,
+                             bs.isActive && bs.currentState>.14f);
+            }
+          }
         }
         if (hand[handIndex] && locateHand) {
           joints[handIndex].fill({});
@@ -633,7 +688,11 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           if (XR_SUCCEEDED(locateHand(hand[handIndex], &ji, &jl)) && jl.isActive) {
             if(handAimExt&&(handAim.status&XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB)){
               handLastValid[i]=false;
-              if(input.fromHand[i])input.held[i]=false;
+              cursor.forget(i,true);
+              if(input.fromHand[i]){
+                input.held[i]=false;
+                if(activePointer==i)activePointer=-1;
+              }
               input.armed[i]=false;
             }else{
             const bool aimValid = handAimExt &&
@@ -671,20 +730,33 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
               handLastY[i] = handY;
               handLastAt[i] = fs.predictedDisplayTime;
               handLastValid[i] = true;
+              // Measure physical hand movement separately from the smoothed
+              // panel projection. The FB aim ray can move with the head.
+              const auto &finger=joints[i][XR_HAND_JOINT_INDEX_TIP_EXT];
+              const auto &base=joints[i][XR_HAND_JOINT_INDEX_PROXIMAL_EXT];
+              if((finger.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)&&
+                 (base.locationFlags&XR_SPACE_LOCATION_POSITION_VALID_BIT)){
+                auto a=base.pose.position,b=finger.pose.position;
+                float dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
+                float len=std::sqrt(dx*dx+dy*dy+dz*dz);
+                if(len>.015f)
+                  cursor.observe(now,i,true,v3(b),{dx/len,dy/len,dz/len},handX,handY,handDown);
+              }else if(aimValid){
+                cursor.observe(now,i,true,v3(handAim.aimPose.position),
+                               v3(rotateQ(handAim.aimPose.orientation,{0,0,-1})),handX,handY,handDown);
+              }
             }
             }
           }
         }
-        // A ghost pointer may be drawn but must never become a release.
-        if (!handPointer && handLastValid[i] && fs.predictedDisplayTime >= handLastAt[i] &&
-            fs.predictedDisplayTime - handLastAt[i] < 180000000LL) {
-          pointerValid[i] = true;
-          pointerX[i] = handLastX[i];
-          pointerY[i] = handLastY[i];
-        } else if (handLastValid[i] && fs.predictedDisplayTime >= handLastAt[i] &&
-                   fs.predictedDisplayTime - handLastAt[i] >= 180000000LL) {
-          handLastValid[i] = false;
-        }
+        // A lost ray can fade visually but must never become a release.
+        if(!handPointer && fs.predictedDisplayTime-handLastAt[i]>=180000000LL)
+          handLastValid[i]=false;
+        // A live controller cannot arm a hand that reappears already
+        // pinching (or the reverse). Loss of trigger data cancels a hold.
+        if(!handPointer || !handDown)input.openHand[i]=handPointer;
+        controllerPointer=controllerPointer&&bs.isActive;
+        if(!controllerPointer || !controllerDown)input.openTrigger[i]=controllerPointer;
         bool down = false, fromHand = false, tracked = false;
         float x = 99, y = 99;
         if (input.held[i] && input.fromHand[i]) {
@@ -718,12 +790,6 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           x = controllerX;
           y = controllerY;
         }
-        handVisible[i]=handPointer && !controllerDown;
-        if(tracked){
-          pointerValid[i] = true;
-          pointerX[i] = x;
-          pointerY[i] = y;
-        }
         if (activePointer >= 0 && activePointer != i && !input.held[i] && down) {
           // A second, already closed pinch must not click when the first opens.
           input.armed[i] = false;
@@ -742,6 +808,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           continue;
         }
         if (down && !input.held[handIndex]) {
+          if(!(fromHand?input.openHand[i]:input.openTrigger[i]))continue;
           input.held[handIndex] = true;
           input.fromHand[handIndex] = fromHand;
           input.holdSent[handIndex] = false;
@@ -769,35 +836,34 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
             activePointer = -1;
         }
       }
-      auto overHud = [&](int i) {
-        return pointerValid[i] && std::abs(pointerX[i])<=2.75f && std::abs(pointerY[i])<=1.605f;
-      };
-      // An idle right hand outside the panel must not mask a left pointer.
-      // While pressed, keep the dot on the point that receives the event.
-      if (activePointer>=0 && pointerValid[activePointer])
-        aim(input.downX[activePointer],input.downY[activePointer]);
-      else if (handVisible[0]&&overHud(0)&&(!handVisible[1]||!overHud(1)||
-                (std::abs(pointerX[0]-1.77f)<=.52f&&std::abs(pointerY[0])<=.34f))) aim(pointerX[0],pointerY[0]);
-      else if (overHud(1)) aim(pointerX[1],pointerY[1]);
-      else if (overHud(0)) aim(pointerX[0],pointerY[0]);
-      else {
-        // Show where a raised hand is aiming just beyond the menu. Input
-        // events always retain their unclipped coordinates.
-        int edge=-1;
-        for(int i=0;i<2;++i)if(handVisible[i]&&std::abs(pointerX[i])<4.8f&&std::abs(pointerY[i])<3.2f)edge=i;
-        if(edge<0)aim(99,99);
-        else aim(std::clamp(pointerX[edge],-2.65f,2.65f),std::clamp(pointerY[edge],-1.51f,1.51f));
+      // Update both eyes in the same frame. The raw press coordinates
+      // used by aim()/event() never come from the visual edge hint.
+      const int owner=activePointer>=0?ControlCursor::slot(activePointer,input.fromHand[activePointer]):-1;
+      const auto dot=cursor.display(now,frame.camp&&frame.fireside,owner,
+                                   owner>=0?input.downX[activePointer]:99.f,
+                                   owner>=0?input.downY[activePointer]:99.f);
+      if(frame.cursorEnabled){
+        frame.cursorX=dot.x;frame.cursorY=dot.y;frame.cursorAlpha=dot.opacity;
       }
-    } else
+    } else {
+      cursor.reset();
       for (int i = 0; i < 2; i++) {
         input.held[i] = input.armed[i] = false;
+        input.openHand[i]=input.openTrigger[i]=false;
         handLastValid[i]=false;
         input.fromHand[i] = false;
       }
-    if (!render || !focused)
-      aim(99, 99);
+      aim(99,99);
+    }
     std::array<XrCompositionLayerProjectionView, 2> pv{};
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    const bool isCamp=frame.camp && frame.skies<0;
+    XrCompositionLayerSettingsFB settings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+    if(filterExt && isCamp){
+      settings.layerFlags=clarity.tier<2 ? XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB
+                                         : XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
+      layer.next=&settings; // lifetime extends through xrEndFrame
+    }
     XrCompositionLayerBaseHeader *layers[1] = {reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer)};
     XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
     fe.displayTime = fs.predictedDisplayTime;
@@ -863,9 +929,15 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
           event("error", "Incomplete eye buffer");
           goto cleanup;
         }
-        glViewport(0, 0, c.width, c.height);
+        const auto size=CampClarity::eye(c.baseWidth,c.baseHeight,isCamp?clarity.tier:0);
+        const int renderWidth=size.w, renderHeight=size.h;
+        frame.viewportX=(c.width-renderWidth)/2;
+        frame.viewportY=(c.height-renderHeight)/2;
+        glViewport(frame.viewportX,frame.viewportY,renderWidth,renderHeight);
+        glClearColor(0.f, 0.f, 0.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
         if(frame.seatUI)frame.panelEye=relativePose(views[i].pose,panel);
-        drawScene(frame, relativePose(views[i].pose, viewOrigin), views[i].fov, c.width, c.height);
+        drawScene(frame, relativePose(views[i].pose, viewOrigin), views[i].fov, renderWidth, renderHeight);
         glFlush();
         XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         XR_CHECK(xrReleaseSwapchainImage(c.handle, &rel));
@@ -873,7 +945,7 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
         // The compositor takes unmodified LOCAL poses. Recenter only the drawn scene.
         pv[i].pose = views[i].pose;
         pv[i].fov = views[i].fov;
-        pv[i].subImage = {c.handle, {{0, 0}, {c.width, c.height}}, 0};
+        pv[i].subImage = {c.handle, {{frame.viewportX,frame.viewportY}, {renderWidth,renderHeight}}, 0};
       }
       layer.space = appSpace;
       layer.viewCount = 2;
@@ -882,6 +954,41 @@ void runXR(JavaVM *vm, jobject activity, std::atomic<bool> &quit, std::atomic<bo
       fe.layers = layers;
     }
     XR_CHECK(xrEndFrame(session, &fe));
+    if (render && focused && frame.camp && frame.skies < 0) {
+      // Measure real elapsed time between submissions. Predicted display
+      // times can stay evenly spaced even when a GPU misses deadlines.
+      const auto now=std::chrono::steady_clock::now();
+      if (!campFrames) campFirstFrameTime=now;
+      ++campFrames;
+      if (campFrames==CampClarity::windows+1) {
+        const double seconds=std::chrono::duration<double>(now-campFirstFrameTime).count();
+        const double submittedHz=double(CampClarity::windows) / std::max(.000001,seconds);
+        const double predictedHz = fs.predictedDisplayPeriod > 0
+            ? 1.e9 / double(fs.predictedDisplayPeriod) : 0.;
+        __android_log_print(ANDROID_LOG_INFO, "StillfieldXR",
+                            "Campfire submitted stereo %llu frames %.2f Hz, predicted %.2f Hz",
+                            static_cast<unsigned long long>(campFrames-1), submittedHz, predictedHz);
+        const int previous=clarity.tier;
+        // A missed frame can double the predicted period. Prefer the actual
+        // display rate when the runtime provided it.
+        const double target=confirmedRefreshRate>=60 ? confirmedRefreshRate : predictedHz;
+        if(clarity.observe(submittedHz,target)){
+          if((previous==0)!=(clarity.tier==0)){
+            for(const auto &chain:chains)if(chain.canFoveate)
+              peripheral.applyLevel(session,chain.handle,clarity.tier?
+                  XR_FOVEATION_LEVEL_MEDIUM_FB:XR_FOVEATION_LEVEL_LOW_FB);
+          }
+          const auto size=CampClarity::eye(chains[0].baseWidth,chains[0].baseHeight,clarity.tier);
+          __android_log_print(ANDROID_LOG_INFO,"StillfieldXR",
+                              "Campfire detail %d, eye %d x %d",clarity.tier,size.w,size.h);
+        }
+        campFrames = 1;
+        campFirstFrameTime = std::chrono::steady_clock::now();
+      }
+    } else {
+      campFrames=0;
+      clarity.interrupt();
+    }
     if(render && focused && frame.camp && frame.skies<0 && campSceneReady())submittedCamp(frame);
     if (render && !firstFrame) {
       firstFrame = true;

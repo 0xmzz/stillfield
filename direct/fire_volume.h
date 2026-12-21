@@ -9,9 +9,9 @@ struct FireVolume {
   int front=0;
   GLint bankAngle=-1,coalState=-1,thermal=-1,feet=-1;
   float prior=-1;
-  int nx=84,ny=96,nz=60;
+  int nx=72,ny=84,nz=52;
   bool create(bool compact){
-    nx=compact?64:84; ny=compact?72:96; nz=compact?48:60;
+    nx=compact?64:72; ny=compact?72:84; nz=compact?48:52;
     GLint major=0,minor=0;
     glGetIntegerv(GL_MAJOR_VERSION,&major);glGetIntegerv(GL_MINOR_VERSION,&minor);
     if(major<3||(major==3 && minor<1))return false;

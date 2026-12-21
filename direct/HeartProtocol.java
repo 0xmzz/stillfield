@@ -37,6 +37,17 @@ final class HeartProtocol {
         return lastElapsed > 0 && nowElapsed >= lastElapsed && nowElapsed - lastElapsed < FRESH_MS;
     }
 
+    // Some straps put only a local name in the first advertisement.
+    // This is a discovery hint only. HeartLink still requires the SIG
+    // service, measurement characteristic and enabled notifications.
+    static boolean candidate(String name, boolean advertisesHeartRate) {
+        if (advertisesHeartRate) return true;
+        String id = safeName(name).toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("whoop")) return true;
+        if (id.startsWith("garmin ")) id = id.substring(7).trim();
+        return id.equals("hrm") || id.startsWith("hrm-") || id.startsWith("hrm ");
+    }
+
     static String safeName(String name) {
         if (name == null) return "Heart-rate device";
         String s = name.replaceAll("[\\r\\n\\t]", " ").trim();

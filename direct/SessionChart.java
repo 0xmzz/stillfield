@@ -9,9 +9,9 @@ final class SessionChart {
     static final int DONE=-2;
     private static final int WHITE=0xffeff8fa,MIST=0xffbbd6df,MINT=0xff91e4ce,
         BLUE=0xff8dcaff,GOLD=0xffffce80,CORAL=0xffff9e88,GRID=0x505c92a5;
-    private static final int[] COL={MINT,BLUE,GOLD,CORAL};
-    private static final String[] PHASE={"Breathing","Serene","Return inhale","Final hold"};
-    private static final String[] FIELD={"breathing","serene","returnInhale","finalHold"};
+    private static final int[] COL={MINT,BLUE,GOLD,CORAL,0xffffebad,0xffc7b9ef};
+    private static final String[] PHASE={"Breathing","Serene","Inhale","Full hold","Release","Rest"};
+    private static final String[] FIELD={"breathing","serene","returnInhale","finalHold","release","rest"};
     private static final int L=172,R=1396,TOP=194,BOTTOM=420,STEP=278;
     private static final int PLOT=0,TABLE=1,TREND=2;
     private JSONObject data;
@@ -46,9 +46,9 @@ final class SessionChart {
         h.text(label,x,y,35,w-24,on?0xff0a2b36:enabled?WHITE:0xff78919a,false);
     }
     private void legend(Hud h){
-        for(int i=0;i<4;i++){
-            int x=280+i*326;
-            h.dot(x-133,143,9,COL[i]);h.text(PHASE[i],x,143,32,237,COL[i],false);
+        for(int i=0;i<PHASE.length;i++){
+            int x=252+i*211;
+            h.dot(x-94,143,7,COL[i]);h.text(PHASE[i],x,143,28,162,COL[i],false);
         }
     }
     private void axes(Hud h,int min,int max,int top,int bottom){
@@ -69,8 +69,8 @@ final class SessionChart {
             h.rect(104,201,1432,440,36,0x66224a58);
             boolean stats=false;
             for(int i=0;i<sets.length();i++)if(sets.optJSONObject(i).optJSONObject("range")!=null)stats=true;
-            h.text(stats?"Set summaries only":"No WHOOP readings",768,286,50,1230,WHITE,true);
-            h.text(stats?"Open By phase for the heart rates saved with this session.":"Breath timing is available without a band.",768,367,34,1230,MIST,false);
+            h.text(stats?"Set summaries only":"No heart rate recorded",768,286,50,1230,WHITE,true);
+            h.text(stats?"Open By phase for the heart rates saved with this session.":"Breath timing is available without a sensor.",768,367,34,1230,MIST,false);
             return;
         }
         int min=250,max=0;
@@ -127,11 +127,11 @@ final class SessionChart {
         String[] col={"Phase","Range · bpm","Median · bpm","HR tracked"};
         int[] cx={258,617,959,1280};
         for(int i=0;i<4;i++)h.text(col[i],cx[i],146,31,297,MIST,false);
-        for(int j=0;j<4;j++){
+        for(int j=0;j<FIELD.length;j++){
             JSONObject p=current.optJSONObject(legacy&&j==2?"return":FIELD[j]);
-            int y=217+j*69;
-            h.rect(80,y-31,1456,y+31,15,(j%2==0?0xff163846:0xff102f3d));
-            h.text(legacy&&j==2?"Return · all":PHASE[j],cx[0],y,35,327,COL[j],false);
+            int y=199+j*49;
+            h.rect(80,y-22,1456,y+22,12,(j%2==0?0xff163846:0xff102f3d));
+            h.text(legacy&&j==2?"Return · all":PHASE[j],cx[0],y,30,327,COL[j],false);
             h.text(range(p),cx[1],y,36,276,WHITE,false);
             h.text(p==null||p.isNull("median")?"–":""+p.optInt("median"),cx[2],y,36,276,WHITE,false);
             h.text(sec(p,"seconds"),cx[3],y,36,276,WHITE,false);
@@ -161,7 +161,7 @@ final class SessionChart {
             String day=row.optString("time").split(",")[0];
             h.text(day,Math.round(x),621,28,(R-L)/n-5,MIST,false);
         }
-        h.text("Latest "+n+" completed "+(n==1?"session":"sessions")+" with WHOOP   ·   Tap a column to open",768,709,33,1300,WHITE,false);
+        h.text("Latest "+n+" completed "+(n==1?"session":"sessions")+" with heart rate   ·   Tap a column to open",768,709,33,1300,WHITE,false);
     }
     boolean draw(Hud h){
         if(!h.begin("review-"+revision))return false;

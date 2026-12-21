@@ -21,10 +21,14 @@ void aim(float x, float y);
 // Called once per frame before rendering. View pose is relative to the initial
 // centered head pose, not raw world space. Same reference for the two eyes.
 struct Picture {
+  int viewportX = 0, viewportY = 0;
   float liveSeconds = -1, worlds[3] = {}, opening = .38f, flow = 0, pulse = 0;
   float energy = 0, rate = 0, depth = 0, bloom = 0, drift = 0;
   bool camp = false;
   bool fireside = false;
+  // Campfire scenery style. This is deliberately separate from camp so the
+  // user can change the look without restarting the breathing journey.
+  bool emberTide = false;
   bool campTracker = false;
   bool resetFire = false;
   float campFacing[2] = {0,1}; // shared horizontal direction from pit to head
@@ -44,7 +48,8 @@ struct Picture {
   float time = 0, fill = 0, level = 0, still = 0, returning = 0, warm = 0, lift = 0, drop = 0, pan = 0;
   int night = 0; // 0 color, 1 red, 2 warm
   bool hud = true, gauge = false;
-  float cursorX = 99, cursorY = 99;
+  bool cursorEnabled = false;
+  float cursorX = 99, cursorY = 99, cursorAlpha = 0;
 };
 Picture picture();
 bool campSceneReady();

@@ -70,10 +70,11 @@
       campfire: input.campfire === true
     };
   }
-  function finishRecord(run, result) {
+  function finishRecord(run, result, checkpoint=false) {
     if (!run.recordId || !run.journal) return;
     try {
-      const saved = run.journal.finish(run.recordId, {
+      const save=checkpoint?run.journal.checkpoint:run.journal.finish;
+      const saved = save(run.recordId, {
         status: result.status || 'stopped', stage: result.stage || 'breathe',
         elapsed: Math.round(finite(result.elapsed, 0) * 10) / 10,
         timing: { breath: run.breath?.summary ? run.breath.summary() : null,
@@ -84,7 +85,7 @@
       run.unsaved = saved === false || run.journal.storageAvailable?.()===false;
       if(!run.unsaved&&run.pulse?.trace)root.StillfieldReports?.save(run.recordId,run.pulse.trace());
     } catch (_) { run.unsaved = true; }
-    run.recordId = null;
+    if(!checkpoint)run.recordId = null;
   }
   function closeQuietly(resource) {
     try { resource?.close?.(); } catch (_) {}
@@ -196,7 +197,7 @@
     const ok = b.phase !== 'unavailable' && !run.calibration && !b.previewFade;
     const gap=finite(b.quietSeconds);
     const recovering=b.roundPhase==='recover';
-    const quiet=ok && b.ever && !b.active && !recovering;
+    const quiet=ok && b.ever && !b.active && !recovering && b.campStage!=='rest';
     // Let speech pass without launching new audio. An existing wave can
     // continue through a voice, but never through hardware input loss.
     if(b.interference)run.lastVoice=elapsed;
@@ -211,7 +212,8 @@
       else if(!b.active && gap>=RETURN_AT && (clear||run.cue===2))cue=2;
       else if(run.cue===1)cue=1;
     }else if(serene)cue=1;
-    b.serene = cue===1 && !b.returning;
+    b.serene = run.options.campfire && b.campStage ?
+      ok && b.campStage==='serene' : cue===1 && !b.returning;
     if (run.options.campfire) cue = 0;
     b.cue=cue;
     if(!b.returning)run.returnStart=null;
@@ -220,7 +222,7 @@
     b.arrival=arrival*(b.preview?1:1-smooth((gap-11.5)/4));
     if(!b.preview && !run.calibration){
       b.settled=b.returning?1-arrival:quiet?smooth((gap-1.6)/5.5):0;
-      if(serene){b.pause=b.pause||'quiet';b.releaseQuiet=gap;}
+      if(b.serene){b.pause=b.pause||'quiet';b.releaseQuiet=gap;}
     }
     const change = (run.cue||0)!==cue;
     if(run.options.sound&&cue)run.guardedUntil=elapsed+1.75;
@@ -282,18 +284,21 @@
       run.filmSerial=(run.filmSerial||0)+1;
     }
     let pulse;
+    // The detector owns the boundaries. The same snapshot reaches the mixer,
+    // fire, tracker and band log even when the 10 Hz bitmap misses a stroke.
+    const campStage=run.options.campfire ? b.campStage || 'breathing' : null;
     const pulseNow=now();
     if (run.pulse) {
       const t = pulseNow;
       const phase = !b.ever || b.phase==='unavailable' ? '' :
+        campStage ? (campStage==='hold'?'return':campStage) :
         b.returning ? 'return' : b.serene ? 'serene' : 'breathing';
-      // The final quiet interval is distinct from the returning inhale.
-      // Include it through the fade, even when playback is disabled.
-      const finalHold=phase==='return'&&!b.active&&b.quietSeconds>=.35&&!b.interference;
+      const finalHold=campStage ? campStage==='hold' :
+        phase==='return'&&!b.active&&b.quietSeconds>=.35&&!b.interference;
       run.pulse.frame(t,b.round,phase,finalHold);
       for (const reading of run.readings) run.pulse.sample(reading.at,reading.bpm);
       run.readings.length=0;
-      pulse=run.pulse.live(t);
+      pulse=run.pulse.live(t,!!campStage);
     }
     const taps=run.taps?.view(elapsed,b,elapsed<(run.guardedUntil||0));
     const follow=run.follower?.update(elapsed,b,taps);
@@ -318,19 +323,23 @@
         elapsed,top:lines[0],sub:lines[1]});
       return;
     }
-    const pace=run.options.guide?follow?.pace:undefined;
+    let pace=run.options.guide?follow?.pace:undefined;
+    if(campStage && pace){
+      // A brief, non-prescriptive sound meter is part of the tracker.
+      // Recede as the user's own rhythm takes over, never pace the pauses.
+      const strength=1-smooth((finite(b.count)-1)/4);
+      pace=campStage==='breathing' && strength>.025 && b.ever && !b.interference
+        ? {...pace,opacity:strength*.88} : null;
+    }
     const world=worldSignals(run,b,display,elapsed);
     // Reuse phase-gated chart data locally. Never include a pulse in the USB trace.
     const fireReading=run.options.campfire && reading ? {...reading,heart:pulse,now:pulseNow} : reading;
     const campfireFrame=run.options.campfire&&run.fire
       ? {...run.fire.update(elapsed,b,display,fireReading),campfire:true,liveTone:false} : null;
     if(campfireFrame){
-      // "returning" sent to the scene is a continuous fade, including
-      // zero at the onset. The readout needs the underlying discrete state.
-      const afterReturn=b.returning&&!b.active&&b.quietSeconds>=.35&&!b.interference;
-      campfireFrame.campPhase=afterReturn?'hold':b.returning?'return':b.serene?'serene':'breathing';
-      campfireFrame.campSeconds=afterReturn||b.serene?finite(b.quietSeconds):
-        b.returning ? Math.max(0,elapsed-run.returnStart) : finite(elapsed);
+      campfireFrame.campPhase=campStage;
+      campfireFrame.campEstimated=!!b.campEstimated;
+      campfireFrame.campSeconds=campStage==='breathing'?elapsed:Math.max(0,finite(b.campSeconds));
     }
     // Keep only per-set aggregates for later review. Never persist raw audio.
     if(campfireFrame && b.ever && Number.isInteger(b.round) && b.round>0 && b.round<=100){
@@ -348,6 +357,11 @@
       if(b.returning&&!run.campReturned)s.returns++;
       run.campReturned=!!b.returning;
     }else run.campAt=null;
+    if(campStage==='rest' && run.recordId && run.journal?.checkpoint && run.savedRound!==b.round){
+      finishRecord(run,{elapsed,stage:'rest'},true);
+      // Retry at the next set or session end, never on every render frame.
+      run.savedRound=b.round;
+    }
     if(campfireFrame && run.watch){
       // Only calibrated scalar levels, state and effect targets. No spectrum,
       // voice samples, session identifiers, pulse or user-entered text.
@@ -598,7 +612,8 @@
         const seconds = value => Number.isFinite(value) ? value.toFixed(1) + 's' : '–';
         for (const set of [...(b.sets || [])].reverse()) {
           if (!set.breaths && set.quiet == null && set.returnQuiet == null) continue;
-          const label = record.status === 'interrupted' ? 'Paused' : 'Set';
+          const label = set.estimated ? 'Estimated' : set.completed ? 'Done' :
+            record.status === 'interrupted' ? 'Paused' : 'Set';
           const approx=set.quiet!=null && (set.quietBasis ? set.quietBasis!=='exhale' : set.unpaired);
           rows.push(`${time}   ·   ${label} ${set.round}   ·   ~${set.breaths}   ·   ${approx?'~':''}${seconds(set.quiet)}   /   ${seconds(set.returnQuiet)}`);
           if (rows.length >= 5) break;
@@ -641,6 +656,7 @@
     if(run.options.campfire===value)return true;
     if(!value&&run.options.sound)run.fireTail=run.elapsed+.35;
     run.options.campfire=value;
+    run.breath?.setCampfire?.(value);
     run.fire?.toggle(value);
     if(value){
       closeAudio(run);

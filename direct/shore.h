@@ -138,7 +138,7 @@ uniform bool splitReady;
 uniform vec4 fireSpots[3];
 uniform vec4 fireFeet[3];
 uniform vec4 lightMix;
-uniform float lampPower,seconds;
+uniform float lampPower,seconds,rustle;
 uniform vec4 impact,fire;
 uniform vec2 coalState,gatherSoft;
 out vec4 C;
@@ -151,7 +151,9 @@ vec3 normalMap(vec3 N,vec2 bump,vec3 dx,vec3 dy,vec2 u,vec2 v){
 }
 vec3 glow(float e){
     e=max(0.,e);
-    return 1.-exp(-vec3(4.5*e,1.38*e*e,.321*e*e*e));
+    // Low coals read as oxblood. Compression in red leaves room for
+    // amber and ivory to emerge in the narrow hottest cuts.
+    return 1.-exp(-vec3(3.43*e,.18*e+1.79*e*e,.047*e+.53*e*e*e));
 }
 void main(){
     vec3 N=normalize(n);
@@ -175,7 +177,10 @@ void main(){
         open=1.-.73*soil;
         glint=.93;
         float warmth=textureLod(soilMap,.5+p.xz/3.2,1.34).a*(1.-smoothstep(.48,.605,r));
-        release=warmth*warmth*(.15+.24*fuel.x+.14*fuel.y+.68*blow)*(.53+.81*relief.b);
+        // Granite reflects firelight. Only the broken cinder crust inside
+        // the ring can be incandescent, with dark islands between coals.
+        float clinker=smoothstep(.33,.64,.59*relief.b+.41*stone.r);
+        release=warmth*warmth*(.074+.15*fuel.x+.056*fuel.y+.56*blow)*(.13+.97*clinker);
         float damp=1.-smoothstep(-.012,.077,p.y+.065*(relief.b-.93));
         albedo*=1.-.33*damp;
         rough-=.13*damp;
@@ -197,7 +202,12 @@ void main(){
             albedo=mix(vec3(.092,.077,.069),vec3(.365,.322,.281),ash)*(.26+1.33*carbon.r);
             float heat=(.23+.46*fuel.x+.26*fire.y+.37*fuel.y+.68*blow+.22*fuel.z)*pulse;
             float side=clamp(.65-.42*N.y-.22*N.z,0.,1.);
-            release=seat*heat*(.021+meta.z*(.047+.32*side+.95*cracks))*(1.-.82*ash);
+            // The very first sound after rest can flutter exposed cinders
+            // before a new cycle is confirmed. No temperature is added.
+            float flutter=.5+.5*sin(p.z*58.+texturePhase*9.+seconds*12.);
+            heat*=1.+rustle*coalState.x*flutter;
+            float seam=smoothstep(.18,.88,cracks+.18*texturePhase);
+            release=seat*heat*(.008+meta.z*(.033+.21*side+.97*seam*seam))*(1.-.89*ash);
             if(shed>=0.){
                 albedo=vec3(.19,.168,.146)*(.32+1.06*carbon.r);
                 release=(.06+.34*cracks)*heat+.93*shed*(.44+.56*cracks);
@@ -260,7 +270,9 @@ void main(){
                 vec4 crust=texture(splitTex,vec3(uv,0.),-.35);
                 vec4 grain=texture(splitTex,vec3(uv,1.),-.27);
                 float low=1.-grain.b;
-                float cut=smoothstep(.14,.81,tile.a);
+                // The aperture is prefiltered by the atlas mip chain. A
+                // subpixel crack should lose width, not all its radiance.
+                float cut=smoothstep(.072,.61,tile.a);
                 float under=1.-smoothstep(.20,.64,tile.b);
                 float checks=smoothstep(.058,.184,crust.a);
                 float score=0.,coal=0.;
@@ -350,6 +362,62 @@ void main(){
                 rough=mix(.66,.91,black)-.11*checks;
                 glint=mix(.31,.075,black);
                 ao*=.79+.30*depth;
+
+                // Charred timber is a stack of broken charcoal plates, not a
+                // uniform brown tube. Keep the end grain cooler and let only
+                // the heat-facing underside open into auburn fissures.
+                float plateA=.5+.5*sin(tex.x*31.+tex.y*17.+grain.r*8.3+crust.r*4.1);
+                float plateB=.5+.5*sin(tex.x*73.-tex.y*29.+tile.a*10.7+carbon.b*6.9);
+                float island=smoothstep(.30,.70,.57*plateA+.43*plateB);
+                float charPlate=black*(.30+.70*island)*(end?.28:1.);
+                vec3 charcoalDark=vec3(.018,.015,.013)+
+                                   vec3(.030,.024,.020)*(.35+.65*grain.b);
+                albedo=mix(albedo,charcoalDark,.49*charPlate);
+                float terrace=smoothstep(.42,.64,depth)*(.41+.59*island);
+                float calcined=smoothstep(.23,.72,.28*age.z+.27*age.w+.42*hist.y+.29*layer);
+                albedo+=vec3(.223,.201,.176)*calcined*terrace*black*
+                        (.37+.63*grain.b)*(1.-.91*cut)*(end?.18:1.);
+
+                float cleftA=1.-smoothstep(.018,.095,
+                    abs(fract(tex.x*4.7+tex.y*1.1+grain.r*.37)-.5));
+                float cleftB=1.-smoothstep(.015,.083,
+                    abs(fract(tex.y*6.1-tex.x*.7+crust.r*.51)-.5));
+                float cleftGate=smoothstep(.20,.76,
+                    .48*inner+.29*under+.23*contact+.18*coal+.16*hist.x);
+                float hotCleft=max(cleftA,cleftB)*
+                    smoothstep(.37,.84,.5+.5*sin(tex.x*19.+tex.y*13.+grain.a*4.)) *
+                    cleftGate*interior*(.22+.78*intensity)*(end?.27:1.);
+                vec3 auburn=vec3(.205,.031,.008)*(.63+.37*inner);
+                albedo=mix(albedo,auburn,.42*hotCleft);
+                // The returning inhale travels from hot interior to cooler
+                // shoulders. A sustained full hold leaves a smaller steady
+                // core. Release retreats along the same material coordinates.
+                float reservoir=clamp(.65*hist.x+.64*hist.y+.45*age.z+.31*age.w,0.,1.);
+                float reach=.12+.76*r+.15*texturePhase+.08*grain.r;
+                float front=smoothstep(reach-.11,reach+.16,fuel.z);
+                float aperture=max(cut,.69*under*smoothstep(.24,.54,tile.a+grain.a*.22));
+                float seamHeat=(.57*hotCleft+.28*deep+.24*fissures+.93*aperture)*
+                    (.34+.66*black)*edge*(end?.11:1.)*(1.-.58*frost*cap);
+                float deepHeat=reservoir*(.092+.18*hist.x+.29*fuel.y+1.24*front+.44*blow);
+                float banked=seat*deepHeat*(.57+.43*layer)*(1.-.56*age.y);
+                release+=banked*seamHeat;
+                // Diffuse red just inside the ash lips, plus a small amount
+                // of bounce under the split when only coals remain.
+                release+=banked*edge*black*(.013+.059*under+.027*inner)*
+                         (.24+.76*texturePhase)*(end?.18:1.);
+                albedo*=1.-.36*aperture*black;
+                release+=hotCleft*(.018+.095*intensity)*(1.-.48*age.y);
+                albedo+=vec3(.039,.015,.006)*front*reservoir*interior;
+
+                // A few matte ash flakes break up the black plates without
+                // whitening the hot cracks or the exposed, cooler end grain.
+                float flakeField=.5+.5*sin(tex.x*91.+tex.y*67.+grain.r*19.+crust.b*13.);
+                float ashFlake=smoothstep(.885,.985,flakeField)*
+                    smoothstep(.24,.82,.66*frost+.34*layer+.12*depth)*
+                    black*(1.-.58*hotCleft)*(end?.42:1.);
+                albedo=mix(albedo,vec3(.205,.195,.181)*(.72+.38*grain.b),.34*ashFlake);
+                rough=mix(rough,.94,.46*charPlate+.24*ashFlake);
+                glint*=1.-.58*charPlate-.19*ashFlake;
             }
         }
         // Fractures expose hot fibres, interspersed with dark carbon
@@ -378,7 +446,9 @@ void main(){
     // the night sky. Newly uncovered cuts and glowing cracks stay luminous.
     float contact=.19+.81*shelter.r;
     float sky=(.44+.56*max(-.45,N.y))*(1.-.26*fuel.y);
-    vec3 ambient=vec3(.260,.351,.479)*sky*(.23+.77*shelter.g)*contact;
+    // Preserve a small amount of cool skylight in the shadowed faces. This
+    // keeps the stone ring readable while firelight still dominates nearby.
+    vec3 ambient=vec3(.278,.374,.512)*sky*(.23+.77*shelter.g)*contact;
     float broad=lampPower*(1.-.82*lightMix.w);
     vec3 L=lamp-p;
     float att=broad/(1.+3.7*dot(L,L));
@@ -412,7 +482,7 @@ void main(){
     vec3 glints=vec3(1.,.736,.452)*min(.32,sheen*fresnel*glint*.89)*open;
     // Coals continue illuminating the underside of the timber after
     // the tall flame disappears. No view-dependent front fill.
-    float bedPower=(.28+.59*fuel.x+.32*fire.y+.53*blow+.21*fuel.y)*(1.-.23*gatherSoft.y);
+    float bedPower=(.23+.46*fuel.x+.32*fire.y+.53*blow+.12*fuel.y+.47*fuel.z)*(1.-.23*gatherSoft.y);
     float bank=shelter.b*bedPower*5.7;
     if(bounceGain>0.){
         float incoming=textureLod(emberField,.5+(p.xz+.028*N.xz)/2.56,0.).r;
@@ -422,15 +492,24 @@ void main(){
         bank+=incoming*(.22+1.45*cosine)*nearBed*bounceGain*(2.86-1.11*lightMix.y);
     }
     reflected+=vec3(1.,.322,.066)*bank;
-    vec3 color=albedo*((ambient+reflected)*ao+light*(.77+.23*ao))+glints;
+    // The broken silhouette of the ring catches light on its inside edge.
+    // Even in the shade, retain the relief of the cool outer facets.
+    float falloff=kind==0?1.-.54*smoothstep(.33,.90,r):1.;
+    vec3 color=albedo*(ambient*ao+falloff*(reflected*ao+light*(.77+.23*ao)))+glints;
     // Roll the hottest surfaces gently into the face buffer's 8-bit range.
     color-=max(vec3(0.),color-.54)*.35;
+    // A small red return remains visible on the underside of the
+    // kindling in shadow. Keep the cooler end grain in silhouette.
+    if(kind>0 && kind<=18){
+        float undercut=(1.-smoothstep(-.47,.59,N.y))*(1.-smoothstep(.19,.51,r));
+        color+=vec3(.18,.044,.009)*undercut*bedPower*(.38+.62*ao);
+    }
     C=vec4(color+glow(release),1.);
 }
 )GLSL";
 struct Shore{
     // At the normal seat a pixel covers ~0.05 degrees at the center.
-    static constexpr int W=1600,H=928;
+    static constexpr int W=1152,H=688;
     WorldLayer pass;
     GLuint buffer=0,indices=0,array=0,fb=0,planes[2]={},granite=0,soil[2]={};
     GLint history=-1,weather=-1,lamp=-1,power=-1;
@@ -556,10 +635,17 @@ struct Shore{
         const float left=std::tan(f.angleLeft),bottom=std::tan(f.angleDown);
         const float width=std::tan(f.angleRight)-left,height=std::tan(f.angleUp)-bottom;
         float xmin=1,xmax=0,ymin=1,ymax=0;
-        for(int i=0;i<8;i++){
-            float x=(i&1?1.14f:-1.14f)-e.position.x;
-            float y=(i&2?.49f:-.06f)-e.position.y-.77f;
-            float z=(i&4?1.14f:-1.14f)-e.position.z-2.24f;
+        // A single box wastes horizontal resolution on its empty near
+        // corners. Enclose ground chips, granite and timber in separate
+        // circumscribed 16-gons, including a margin for moving pieces.
+        constexpr float radius[6]={1.266f,1.266f,.955f,.955f,.78f,.78f};
+        constexpr float ringHeight[6]={-.06f,.078f,-.04f,.269f,-.05f,.52f};
+        constexpr float ring[16]={1,.9238795f,.7071068f,.3826834f,0,-.3826834f,-.7071068f,-.9238795f,
+                                   -1,-.9238795f,-.7071068f,-.3826834f,0,.3826834f,.7071068f,.9238795f};
+        for(int i=0;i<96;i++){
+            float x=radius[i/16]*ring[i%16]-e.position.x;
+            float y=ringHeight[i/16]-e.position.y-.77f;
+            float z=radius[i/16]*ring[(i+4)%16]-e.position.z-2.24f;
             // Inverse eye rotation, the same as the vertex shader.
             float tx=2*(q.z*y-q.y*z),ty=2*(q.x*z-q.z*x),tz=2*(q.y*x-q.x*y);
             float depth=-(z+q.w*tz+q.y*tx-q.x*ty);
@@ -574,8 +660,8 @@ struct Shore{
             size=std::max(minimum,b-a);
             origin=std::clamp(.5f*(a+b-size),0.f,1.f-size);
         };
-        extent(xmin,xmax,.665f,rect[0],rect[2]);
-        extent(ymin,ymax,.401f,rect[1],rect[3]);
+        extent(xmin,xmax,.565f,rect[0],rect[2]);
+        extent(ymin,ymax,.335f,rect[1],rect[3]);
     }
     void draw(const Picture&s,const XrPosef&e,const XrFovf&f,int w,int h){
         GLint prev;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&prev);
@@ -605,7 +691,7 @@ struct Shore{
           +.083f*std::sin(2.61f*t+1.83f*std::sin(1.9f*t))+.057f*std::sin(5.41f*t+2.18f))*(1-.78f*s.coalFade)+.25f*s.fuel[2];
         glUniform1f(power,brightness*(1-.82f*s.quench));
         glBindVertexArray(array);glDrawElements(GL_TRIANGLES,count,GL_UNSIGNED_INT,nullptr);glBindVertexArray(vao);
-        glDisable(GL_DEPTH_TEST);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,prev);glViewport(0,0,w,h);
+        glDisable(GL_DEPTH_TEST);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,prev);glViewport(s.viewportX,s.viewportY,w,h);
         for(int i=0;i<2;i++){glActiveTexture(GL_TEXTURE8+i);glBindTexture(GL_TEXTURE_2D,planes[i]);}
         glActiveTexture(GL_TEXTURE0);
     }
