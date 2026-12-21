@@ -1,6 +1,6 @@
 # Stillfield privacy policy
 
-BrainEngine publishes Stillfield for Meta Quest. This notice covers the standalone Quest app, version 1.65.0, effective 22 December 2026.
+BrainEngine publishes Stillfield for Meta Quest. This notice covers the standalone Quest app, versions 1.65.0 and 1.66.0, effective 22 December 2026.
 
 You can reach BrainEngine at [hello@chainlogic.work](mailto:hello@chainlogic.work) about privacy, support or deletion.
 
@@ -16,13 +16,17 @@ You can reach BrainEngine at [hello@chainlogic.work](mailto:hello@chainlogic.wor
 
 ## Who can see the information
 
-Stillfield has no account system, advertising SDK, analytics service or network permission. The app does not upload your sessions to BrainEngine. We do not sell this information or share it with advertisers. Meta's platform, connected sensors and their companion apps have their own privacy practices.
+Stillfield has no account system, advertising SDK, analytics service or network permission. The app does not upload your sessions to BrainEngine. We do not sell this information or share it with advertisers. Meta handles the account check through its platform services under the [Meta privacy policy](https://www.meta.com/legal/privacy-policy/). Connected sensors and their companion apps have their own privacy practices.
 
 Other people using the same headset profile may see your history. If you share your view, visible readings may be included. Hide the tracker before sharing if you want those readings to stay private. If you enable developer debugging and authorize a computer, local diagnostics can expose derived breath activity, timing and fire-response measurements to that computer. No raw microphone recording is included.
 
 ## Families and age groups
 
-The 1.65.0 test build does not check your age category. It has no separate child mode. Parents and guardians should review the microphone, wearable, local history and screen-sharing settings before allowing use. Please have a parent or guardian contact us about a child's information. Do not send us a child's name, health data or recordings.
+On launch, version 1.66.0 requests an age category through Meta's Platform SDK. Meta provides an age group, not a date of birth. Stillfield uses the result in memory to decide which features to enable. It does not save the category or send it to BrainEngine.
+
+A child account, or an unconfirmed category including a failed or unavailable check, receives the ambient campfire. This mode plays the fire and surf without starting microphone analysis, Bluetooth heart-rate tracking, breath timers or session history. The interactive tracker is available for accounts confirmed as teens or adults. The experience follows the signed-in headset profile. Use the correct parent-managed profile for a child. A parent or guardian should review the device and sharing settings.
+
+Version 1.65.0 was an earlier test build for teens and adults. It does not check the account age and has no child mode. Please have a parent or guardian contact us about a child's information. Do not send us a child's name, health data or recordings.
 
 ## Your choices and deletion
 
